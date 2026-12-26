@@ -34,6 +34,7 @@ export interface WideReaderSnapshot {
     title: string
     book: Book | null
     source: HTMLElement
+    fromWeb?: boolean
     comic: boolean
 }
 
@@ -580,6 +581,10 @@ function navigateToChapter(current: WideReaderRuntime, itemId: string): void {
     if (runtime !== current || itemId === current.snapshot.itemId) return
     chapterEndNavigationIntent.clear(current.snapshot.itemId)
     beginWideReaderTransition()
+    if (current.snapshot.fromWeb) {
+        window.location.replace(createReaderChapterUrl(itemId))
+        return
+    }
     replaceReaderChapter(unsafeWindow.history, itemId)
 }
 

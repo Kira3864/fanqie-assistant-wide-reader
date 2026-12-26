@@ -1,3 +1,4 @@
+import { withDeadline } from './readerReadiness'
 import _config from './config'
 import injectCSS from './cssInject'
 import initFontDecrypt from './fontDecrypt'
@@ -57,7 +58,11 @@ async function mainInit() {
     // APP 接口需要已注册的设备（首次会注册并激活会员，之后走本地缓存）
     await ensureDevice()
 
-    await initUser()
+    try {
+        await withDeadline(initUser(), 5000)
+    } catch (error) {
+        console.warn('[fqa] Login check failed', error)
+    }
 
     void onLoad()
 }

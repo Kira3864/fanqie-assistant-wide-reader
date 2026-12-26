@@ -1,3 +1,4 @@
+import { waitForReaderContent, withDeadline } from '../readerReadiness'
 import { type HookConfig } from '../config'
 import { getChapter, retainChapterCache } from '../api/content'
 import { getBookInfoAndCatalog } from '../api/book'
@@ -22,6 +23,7 @@ import {
 
 let currentBook: Book | null = null
 
+const initialPath = window.location.pathname
 let latestItemId: string | null = null
 
 /** 脚本接管的正文容器 id。文字章与漫画章共用同一个，切章时复用 */
@@ -117,15 +119,32 @@ async function insertContent() {
     beginWideReaderTransition()
     let chapter
     try {
-        chapter = await getChapter(itemId)
+        chapter = await withDeadline(getChapter(itemId), 12000)
+        if (!chapter?.content || chapter.content === 'Invalid') throw new Error('Missing chapter content')
     } catch (error) {
-        failWideReaderTransition()
-        throw error
-    }
-    if (!chapter) {
-        console.warn('No chapter found for item_id:', itemId)
-        failWideReaderTransition()
-        return
+        if (latestItemId !== itemId) return
+        console.warn('[fqa] Falling back to visible chapter', error)
+        const data = (unsafeWindow as any).__INITIAL_STATE__?.reader?.chapterData
+        if (data?.itemId && String(data.itemId) !== itemId) {
+            // History navigation may still show the previous native chapter.
+            if (window.location.pathname !== initialPath) window.location.replace(window.location.href)
+            else failWideReaderTransition()
+            return
+        }
+        const native = await waitForReaderContent(() => latestItemId === itemId, true)
+        if (latestItemId !== itemId) return
+        if (!native) {
+            failWideReaderTransition()
+            return
+        }
+        chapter = {
+            content: native.innerHTML,
+            novel_data: {
+                title: data?.title || document.querySelector('.muye-reader-title')?.textContent,
+                book_id: data?.bookId,
+            },
+            fromWeb: true,
+        }
     }
 
     if (latestItemId !== itemId) {
@@ -145,6 +164,7 @@ async function insertContent() {
             genre?: string | number
         } } }
     }).__INITIAL_STATE__
+    let textSource: HTMLElement | undefined
     const chapterTitle = chapter.novel_data?.title || pageState?.reader?.chapterData?.title
     if (typeof chapter.content === 'string') {
         // 书籍自带的排版样式（css_map），作用域限定在正文容器内后注入
@@ -175,11 +195,16 @@ async function insertContent() {
             toProcess = article
         }
 
-        const readerContainer = document.querySelector("div.muye-reader-content:not(.fqa)")
+        const readerContainer = await waitForReaderContent(() => latestItemId === itemId)
+        if (latestItemId !== itemId) return
         if (readerContainer) {
             const scriptContainer = ensureScriptContainer(readerContainer, false)
             scriptContainer.appendChild(toProcess)
             bindFootnoteInteraction(scriptContainer)
+            textSource = scriptContainer
+        } else {
+            textSource = document.createElement('div')
+            textSource.append(toProcess)
         }
     } else if (chapter.content.picInfos) { // comic
         if (chapter.content.encrypt) {
@@ -332,12 +357,12 @@ async function insertContent() {
     const chapterBookId = chapter.novel_data?.book_id || pageState?.reader?.chapterData?.bookId
     if (chapterBookId && (!currentBook || currentBook.book_id !== chapterBookId)) {
         try {
-            currentBook = await getBookInfoAndCatalog(chapterBookId)
+            currentBook = await withDeadline(getBookInfoAndCatalog(chapterBookId), 6000)
         } catch (error) {
             // 书籍详情接口偶发失败时，仍使用官方网页目录保证目录和切章可用。
             console.warn('[fqa:目录] 书籍详情加载失败，改用当前页面信息和目录后备', error)
             try {
-                const catalog = await getCatalog(chapterBookId)
+                const catalog = await withDeadline(getCatalog(chapterBookId), 5000)
                 currentBook = {
                     book_id: chapterBookId,
                     title: pageState?.reader?.chapterData?.bookName || '当前书籍',
@@ -357,6 +382,7 @@ async function insertContent() {
         }
         console.log('Current book:', currentBook)
     }
+    if (latestItemId !== itemId) return
     if (currentBook && currentBook.chapter_list) {
         const currentChapterItem = currentBook.chapter_list.find(c => c.item_id === itemId)
         if (currentChapterItem) {
@@ -402,16 +428,18 @@ async function insertContent() {
         }
     }
 
-    const enhancedContent = document.getElementById(SCRIPT_CONTAINER_ID)
+    if (latestItemId !== itemId) return
+    const enhancedContent = textSource ?? document.getElementById(SCRIPT_CONTAINER_ID)
     if (enhancedContent) {
         syncWideReader({
             itemId,
             title: chapterTitle || '当前章节',
             book: currentBook,
             source: enhancedContent,
+            fromWeb: chapter.fromWeb,
             comic: typeof chapter.content !== 'string',
         })
-        if (currentBook && typeof chapter.content === 'string') {
+        if (!chapter.fromWeb && currentBook && typeof chapter.content === 'string') {
             void preloadWideReaderContinuation(itemId, currentBook)
         }
 
@@ -443,6 +471,7 @@ async function onUrlChange(_previous?: string): Promise<void> {
 /** 在导航离开阅读页时卸载固定分页界面，确保书架页面可正常显示。 */
 async function onReaderRouteChange(_previous?: string): Promise<void> {
     if (!readerFilter(window.location.pathname, new URLSearchParams(window.location.search), window.location.hash)) {
+        latestItemId = null
         leaveWideReaderPage()
     }
 }

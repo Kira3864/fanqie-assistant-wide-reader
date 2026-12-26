@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         番茄小说助手・宽屏阅读版
 // @namespace    https://github.com/Kira3864/fanqie-assistant-wide-reader
-// @version      0.3.10
+// @version      0.3.11
 // @author       naiyQAQ, Kira3864
 // @description  参考 GreasyFork 与开源项目实现的番茄小说 Userscript，提供正文增强和沉浸式宽屏分页阅读。
 // @license      GPLv3
@@ -34,6 +34,25 @@
   var __defProp = Object.defineProperty;
   var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
   var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
+  async function withDeadline(task, ms) {
+    let timer;
+    try {
+      return await Promise.race([task, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Reader request timed out")), ms);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function waitForReaderContent(active, requireText = false) {
+    var _a;
+    for (let i2 = 0; i2 < 50 && active(); i2++) {
+      const node = document.querySelector(".muye-reader-content:not(.fqa)");
+      if (node && (!requireText || node.querySelector("p") && ((_a = node.textContent) == null ? void 0 : _a.trim()))) return node;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return null;
+  }
   const shared_key = new Uint8Array([172, 37, 198, 125, 221, 143, 56, 193, 179, 122, 35, 72, 130, 142, 34, 46]).buffer;
   const fetch$1 = unsafeWindow.fetch;
   unsafeWindow.XMLHttpRequest;
@@ -2277,7 +2296,7 @@
     inFlightRequest = request;
     return request;
   }
-  const wideReaderCss = "/*\n * 番茄小说助手的沉浸式分页阅读样式。\n * 分页层规则限定在 #fqa-wide-reader-root，恢复入口使用唯一 id，避免污染其他页面。\n */\n#fqa-wide-reader-root {\n    --fqa-wide-bg: #f6f3ed;\n    --fqa-wide-panel: #faf8f3;\n    --fqa-wide-text: #292824;\n    --fqa-wide-muted: #716e67;\n    --fqa-wide-line: rgba(41, 40, 36, 0.11);\n    --fqa-wide-accent: #a94b3b;\n    position: fixed;\n    inset: 0;\n    z-index: 2147482900;\n    overflow: hidden;\n    background: var(--fqa-wide-bg);\n    color: var(--fqa-wide-text);\n    color-scheme: light;\n    font-family: Inter, system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;\n}\n\n#fqa-wide-reader-root[data-loading='true']::after {\n    content: '正在加载下一章…';\n    position: absolute;\n    z-index: 7;\n    inset: 0;\n    display: grid;\n    place-items: center;\n    background: color-mix(in srgb, var(--fqa-wide-bg) 88%, transparent);\n    color: var(--fqa-wide-muted);\n    font-size: 14px;\n    letter-spacing: 0.08em;\n    cursor: wait;\n}\n\n#fqa-wide-reader-entry {\n    position: fixed;\n    z-index: 2147482800;\n    top: 50%;\n    right: 18px;\n    min-width: 48px;\n    padding: 12px 9px;\n    border: 1px solid rgba(31, 35, 41, 0.1);\n    border-radius: 10px;\n    background: #fff;\n    box-shadow: 0 6px 20px rgba(31, 35, 41, 0.12);\n    color: #292824;\n    font: 13px/1.35 system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;\n    writing-mode: vertical-rl;\n    cursor: pointer;\n    translate: 0 -50%;\n}\n\n#fqa-wide-reader-entry:hover,\n#fqa-wide-reader-entry:focus-visible {\n    border-color: #a94b3b;\n    outline: 0;\n    color: #a94b3b;\n}\n\n#fqa-wide-reader-root[data-theme='dark'] {\n    --fqa-wide-bg: #11110f;\n    --fqa-wide-panel: #191916;\n    --fqa-wide-text: #d4d1ca;\n    --fqa-wide-muted: #969189;\n    --fqa-wide-line: rgba(255, 255, 255, 0.1);\n    --fqa-wide-accent: #c66a58;\n    color-scheme: dark;\n}\n\n#fqa-wide-reader-root[data-theme='paper'] {\n    --fqa-wide-bg: #e9dfc7;\n    --fqa-wide-panel: #f1e8d4;\n    --fqa-wide-text: #3d3428;\n    --fqa-wide-muted: #7b6d59;\n    --fqa-wide-line: rgba(86, 67, 43, 0.14);\n    --fqa-wide-accent: #9a5c32;\n}\n\n#fqa-wide-reader-root[data-theme='green'] {\n    --fqa-wide-bg: #dce8d5;\n    --fqa-wide-panel: #e7f0e1;\n    --fqa-wide-text: #29352a;\n    --fqa-wide-muted: #607060;\n    --fqa-wide-line: rgba(43, 73, 48, 0.13);\n    --fqa-wide-accent: #4f7655;\n}\n\n#fqa-wide-reader-root[data-theme='gray'] {\n    --fqa-wide-bg: #dfe2e5;\n    --fqa-wide-panel: #e9ebed;\n    --fqa-wide-text: #303438;\n    --fqa-wide-muted: #687078;\n    --fqa-wide-line: rgba(50, 58, 66, 0.13);\n    --fqa-wide-accent: #526f89;\n}\n\n@media (prefers-color-scheme: dark) {\n    #fqa-wide-reader-root[data-theme='system'] {\n        --fqa-wide-bg: #11110f;\n        --fqa-wide-panel: #191916;\n        --fqa-wide-text: #d4d1ca;\n        --fqa-wide-muted: #969189;\n        --fqa-wide-line: rgba(255, 255, 255, 0.1);\n        --fqa-wide-accent: #c66a58;\n        color-scheme: dark;\n    }\n}\n\n#fqa-wide-reader-root,\n#fqa-wide-reader-root * {\n    box-sizing: border-box;\n}\n\n#fqa-wide-reader-root button,\n#fqa-wide-reader-root input,\n#fqa-wide-reader-root select {\n    color: inherit;\n    font: inherit;\n}\n\n.fqa-wide-frame {\n    position: absolute;\n    top: 58px;\n    right: var(--fqa-wide-margin);\n    bottom: 52px;\n    left: var(--fqa-wide-margin);\n    overflow: hidden;\n    scrollbar-width: none;\n}\n\n.fqa-wide-frame::-webkit-scrollbar {\n    display: none;\n}\n\n.fqa-wide-article {\n    width: 100%;\n    height: 100%;\n    overflow: visible;\n    column-width: calc((100vw - var(--fqa-wide-margin) * 2 - var(--fqa-wide-gap)) / 2);\n    column-gap: var(--fqa-wide-gap);\n    column-fill: auto;\n    column-rule: 1px solid var(--fqa-wide-line);\n    font-family: var(--fqa-wide-font-family, 'Microsoft YaHei', sans-serif);\n    font-size: var(--fqa-wide-font-size);\n    line-height: var(--fqa-wide-line-height);\n    letter-spacing: 0;\n    text-align: justify;\n    text-justify: inter-ideograph;\n}\n\n.fqa-wide-article h1 {\n    margin: 0 0 1.45em;\n    break-after: avoid;\n    font-size: 1.28em;\n    font-weight: 600;\n    line-height: 1.4;\n}\n\n/* 标准规则与 Chromium 旧规则同时声明，确保预载章节从新物理页开始。 */\n.fqa-wide-chapter-break {\n    width: 100%;\n    min-height: 0;\n    padding: 0;\n    border: 0;\n    margin: 0;\n    break-after: column;\n    -webkit-column-break-after: always;\n}\n\n.fqa-wide-chapter-heading.fqa-wide-continuation {\n    break-before: column;\n    -webkit-column-break-before: always;\n}\n\n.fqa-wide-article p {\n    margin: 0 0 0.36em;\n    text-indent: 2em;\n    orphans: 2;\n    widows: 2;\n}\n\n.fqa-wide-article img,\n.fqa-wide-article figure {\n    max-width: 100%;\n    max-height: calc(100% - 24px);\n    break-inside: avoid;\n    object-fit: contain;\n}\n\n.fqa-wide-edge {\n    position: absolute;\n    z-index: 3;\n    top: 58px;\n    bottom: 52px;\n    width: max(44px, calc(var(--fqa-wide-margin) - 12px));\n    border: 0;\n    background: transparent;\n    color: var(--fqa-wide-muted);\n    cursor: pointer;\n    opacity: 0;\n    transition: opacity 0.14s, background-color 0.14s;\n}\n\n.fqa-wide-edge:hover,\n.fqa-wide-edge:focus-visible {\n    opacity: 1;\n    outline: 0;\n    background: color-mix(in srgb, var(--fqa-wide-text) 5%, transparent);\n}\n\n.fqa-wide-edge-left { left: 0; }\n.fqa-wide-edge-right { right: 0; }\n\n.fqa-wide-top-sensor,\n.fqa-wide-bottom-sensor {\n    position: absolute;\n    z-index: 4;\n    right: 0;\n    left: 0;\n    height: 30px;\n}\n\n.fqa-wide-top-sensor { top: 0; }\n.fqa-wide-bottom-sensor { bottom: 0; }\n\n.fqa-wide-controls {\n    position: absolute;\n    z-index: 5;\n    right: 16px;\n    left: 16px;\n    display: flex;\n    align-items: center;\n    min-height: 42px;\n    padding: 4px 8px;\n    border: 1px solid var(--fqa-wide-line);\n    border-radius: 7px;\n    background: color-mix(in srgb, var(--fqa-wide-panel) 96%, transparent);\n    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);\n    opacity: 0;\n    transition: opacity 0.14s, translate 0.14s;\n}\n\n.fqa-wide-top-controls { top: 12px; gap: 4px; translate: 0 -8px; }\n.fqa-wide-bottom-controls { bottom: 12px; justify-content: space-between; translate: 0 8px; }\n\n.fqa-wide-top-sensor:hover + .fqa-wide-top-controls,\n.fqa-wide-top-controls:hover,\n.fqa-wide-top-controls:focus-within,\n.fqa-wide-bottom-sensor:hover + .fqa-wide-bottom-controls,\n.fqa-wide-bottom-controls:hover,\n.fqa-wide-bottom-controls:focus-within {\n    opacity: 1;\n    translate: 0;\n}\n\n.fqa-wide-controls button {\n    min-height: 34px;\n    padding: 6px 10px;\n    border: 0;\n    border-radius: 5px;\n    background: transparent;\n    cursor: pointer;\n}\n\n.fqa-wide-controls button:hover,\n.fqa-wide-controls button:focus-visible {\n    outline: 0;\n    background: color-mix(in srgb, var(--fqa-wide-text) 7%, transparent);\n}\n\n.fqa-wide-title {\n    min-width: 0;\n    margin-left: 6px;\n    overflow: hidden;\n    color: var(--fqa-wide-muted);\n    font-size: 13px;\n    text-overflow: ellipsis;\n    white-space: nowrap;\n}\n\n.fqa-wide-top-controls > .fqa-wide-title {\n    flex: 1 1 auto;\n}\n\n.fqa-wide-exit {\n    flex: 0 0 auto;\n    margin-left: 0;\n}\n\n.fqa-wide-account-button {\n    display: inline-flex;\n    align-items: center;\n    gap: 7px;\n    max-width: 150px;\n}\n\n.fqa-wide-account {\n    position: relative;\n    flex: 0 0 auto;\n    margin-left: auto;\n}\n\n.fqa-wide-account-button img {\n    width: 24px;\n    height: 24px;\n    border-radius: 50%;\n    object-fit: cover;\n}\n\n.fqa-wide-account-button span {\n    overflow: hidden;\n    text-overflow: ellipsis;\n    white-space: nowrap;\n}\n\n.fqa-wide-account-menu {\n    position: absolute;\n    z-index: 7;\n    top: calc(100% + 8px);\n    right: 0;\n    display: grid;\n    min-width: 176px;\n    overflow: hidden;\n    border: 1px solid var(--fqa-wide-line);\n    border-radius: 10px;\n    background: var(--fqa-wide-panel);\n    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.16);\n}\n\n.fqa-wide-account-menu a,\n.fqa-wide-account-menu button {\n    min-height: 40px;\n    padding: 9px 14px;\n    border: 0;\n    border-radius: 0;\n    background: transparent;\n    color: var(--fqa-wide-text);\n    text-align: left;\n    text-decoration: none;\n    cursor: pointer;\n}\n\n.fqa-wide-account-menu a:hover,\n.fqa-wide-account-menu button:hover {\n    background: color-mix(in srgb, var(--fqa-wide-text) 7%, transparent);\n}\n\n.fqa-wide-account-summary {\n    padding: 11px 14px;\n    border-bottom: 1px solid var(--fqa-wide-line);\n    color: var(--fqa-wide-muted);\n    font-size: 12px;\n}\n\n.fqa-wide-page-labels {\n    position: absolute;\n    z-index: 2;\n    right: var(--fqa-wide-margin);\n    bottom: 16px;\n    left: var(--fqa-wide-margin);\n    display: grid;\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n    gap: var(--fqa-wide-gap);\n    color: var(--fqa-wide-muted);\n    font-size: 11px;\n    font-variant-numeric: tabular-nums;\n    pointer-events: none;\n}\n\n.fqa-wide-page-labels output {\n    overflow: hidden;\n    text-align: center;\n    text-overflow: ellipsis;\n    white-space: nowrap;\n}\n\n/* 最后一章之后保留完整尾页，避免完成提示被拆到相邻栏。 */\n.fqa-wide-terminal {\n    display: flex;\n    height: 100%;\n    break-before: column;\n    break-inside: avoid;\n    flex-direction: column;\n    align-items: center;\n    justify-content: center;\n    gap: 12px;\n    color: var(--fqa-wide-muted);\n    text-align: center;\n}\n\n.fqa-wide-terminal-ornament {\n    color: var(--fqa-wide-accent);\n    font-size: 28px;\n}\n\n.fqa-wide-terminal strong {\n    color: var(--fqa-wide-text);\n    font-size: 1.1em;\n    font-weight: 500;\n}\n\n.fqa-wide-terminal span:last-child {\n    font-size: 13px;\n}\n\n.fqa-wide-scrim {\n    position: absolute;\n    z-index: 8;\n    inset: 0;\n    background: rgba(0, 0, 0, 0.18);\n}\n\n.fqa-wide-drawer,\n.fqa-wide-settings {\n    height: 100%;\n    border-right: 1px solid var(--fqa-wide-line);\n    background: var(--fqa-wide-panel);\n    box-shadow: 16px 0 40px rgba(0, 0, 0, 0.12);\n}\n\n.fqa-wide-drawer {\n    display: flex;\n    flex-direction: column;\n    width: min(380px, 88vw);\n    padding: 18px 12px 12px;\n    min-height: 0;\n}\n\n.fqa-wide-panel-heading {\n    display: flex;\n    align-items: center;\n    justify-content: space-between;\n    margin-bottom: 14px;\n    padding: 0 6px;\n}\n\n.fqa-wide-close {\n    display: grid;\n    width: 32px;\n    min-width: 32px;\n    height: 32px;\n    padding: 0;\n    place-items: center;\n    border: 1px solid var(--fqa-wide-line);\n    border-radius: 50%;\n    background: color-mix(in srgb, var(--fqa-wide-text) 4%, transparent);\n    color: var(--fqa-wide-muted);\n    font-size: 21px;\n    line-height: 1;\n    cursor: pointer;\n    transition: rotate 0.16s, color 0.16s, background-color 0.16s;\n}\n\n.fqa-wide-close:hover,\n.fqa-wide-close:focus-visible {\n    outline: 0;\n    rotate: 90deg;\n    background: color-mix(in srgb, var(--fqa-wide-accent) 12%, transparent);\n    color: var(--fqa-wide-accent);\n}\n\n.fqa-wide-search {\n    width: calc(100% - 12px);\n    min-height: 38px;\n    margin: 0 6px 12px;\n    padding: 0 10px;\n    border: 1px solid var(--fqa-wide-line);\n    border-radius: 5px;\n    background: transparent;\n}\n\n.fqa-wide-directory-list {\n    flex: 1;\n    min-height: 0;\n    overflow: auto;\n    overscroll-behavior: contain;\n    scrollbar-color: var(--fqa-wide-muted) transparent;\n}\n\n.fqa-wide-directory-list a {\n    display: block;\n    overflow: hidden;\n    padding: 9px 10px;\n    border-bottom: 1px solid var(--fqa-wide-line);\n    color: var(--fqa-wide-text);\n    text-decoration: none;\n    text-overflow: ellipsis;\n    white-space: nowrap;\n}\n\n.fqa-wide-directory-list a[aria-current='page'] {\n    padding-left: 8px;\n    border-left: 2px solid var(--fqa-wide-accent);\n    color: var(--fqa-wide-accent);\n}\n\n.fqa-wide-settings {\n    width: min(360px, 88vw);\n    padding: 18px;\n}\n\n.fqa-wide-field {\n    display: grid;\n    grid-template-columns: 90px 1fr 48px;\n    align-items: center;\n    gap: 8px;\n    margin: 15px 0;\n    font-size: 13px;\n}\n\n.fqa-wide-field input { width: 100%; accent-color: var(--fqa-wide-accent); }\n.fqa-wide-field output { color: var(--fqa-wide-muted); text-align: right; }\n\n.fqa-wide-themes {\n    display: grid;\n    grid-template-columns: repeat(3, 1fr);\n    gap: 7px;\n    margin-top: 12px;\n    border: 0;\n}\n\n.fqa-wide-themes button {\n    min-height: 34px;\n    border: 1px solid var(--fqa-wide-line);\n    border-radius: 7px;\n    background: var(--fqa-wide-panel);\n    cursor: pointer;\n}\n\n.fqa-wide-themes button[aria-pressed='true'] { background: var(--fqa-wide-accent); color: #fff; }\n\n.fqa-wide-themes button::before {\n    content: '';\n    display: inline-block;\n    width: 10px;\n    height: 10px;\n    margin-right: 6px;\n    border: 1px solid rgba(0, 0, 0, 0.14);\n    border-radius: 50%;\n    vertical-align: -1px;\n    background: #f6f3ed;\n}\n\n.fqa-wide-themes button[data-theme='paper']::before { background: #e9dfc7; }\n.fqa-wide-themes button[data-theme='green']::before { background: #dce8d5; }\n.fqa-wide-themes button[data-theme='gray']::before { background: #dfe2e5; }\n.fqa-wide-themes button[data-theme='dark']::before { background: #191916; }\n\n.fqa-wide-fonts {\n    display: grid;\n    grid-template-columns: 90px 1fr;\n    align-items: center;\n    gap: 8px;\n    margin: 18px 0 8px;\n    font-size: 13px;\n}\n\n.fqa-wide-section-label { color: var(--fqa-wide-text); }\n\n.fqa-wide-select {\n    min-height: 36px;\n    padding: 0 10px;\n    border: 1px solid var(--fqa-wide-line);\n    border-radius: 6px;\n    background: var(--fqa-wide-panel);\n}\n\n.fqa-wide-motion-next { animation: fqa-wide-next 0.15s ease-out; }\n.fqa-wide-motion-previous { animation: fqa-wide-previous 0.15s ease-out; }\n\n@keyframes fqa-wide-next {\n    from { opacity: 0.76; translate: 7px; }\n    to { opacity: 1; translate: 0; }\n}\n\n@keyframes fqa-wide-previous {\n    from { opacity: 0.76; translate: -7px; }\n    to { opacity: 1; translate: 0; }\n}\n\n@media (max-width: 919px) {\n    .fqa-wide-frame {\n        right: max(32px, min(var(--fqa-wide-margin), 8vw));\n        left: max(32px, min(var(--fqa-wide-margin), 8vw));\n    }\n\n    .fqa-wide-article {\n        column-width: calc(100vw - max(64px, min(var(--fqa-wide-margin) * 2, 16vw)));\n        column-rule: 0;\n    }\n\n    .fqa-wide-page-labels {\n        right: max(32px, min(var(--fqa-wide-margin), 8vw));\n        left: max(32px, min(var(--fqa-wide-margin), 8vw));\n        grid-template-columns: 1fr;\n    }\n}\n\n@media (prefers-reduced-motion: reduce) {\n    #fqa-wide-reader-root *,\n    #fqa-wide-reader-root *::before,\n    #fqa-wide-reader-root *::after {\n        transition-duration: 1ms !important;\n        animation-duration: 1ms !important;\n    }\n}\n";
+  const wideReaderCss = "/*\r\n * 番茄小说助手的沉浸式分页阅读样式。\r\n * 分页层规则限定在 #fqa-wide-reader-root，恢复入口使用唯一 id，避免污染其他页面。\r\n */\r\n#fqa-wide-reader-root {\r\n    --fqa-wide-bg: #f6f3ed;\r\n    --fqa-wide-panel: #faf8f3;\r\n    --fqa-wide-text: #292824;\r\n    --fqa-wide-muted: #716e67;\r\n    --fqa-wide-line: rgba(41, 40, 36, 0.11);\r\n    --fqa-wide-accent: #a94b3b;\r\n    position: fixed;\r\n    inset: 0;\r\n    z-index: 2147482900;\r\n    overflow: hidden;\r\n    background: var(--fqa-wide-bg);\r\n    color: var(--fqa-wide-text);\r\n    color-scheme: light;\r\n    font-family: Inter, system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;\r\n}\r\n\r\n#fqa-wide-reader-root[data-loading='true']::after {\r\n    content: '正在加载下一章…';\r\n    position: absolute;\r\n    z-index: 7;\r\n    inset: 0;\r\n    display: grid;\r\n    place-items: center;\r\n    background: color-mix(in srgb, var(--fqa-wide-bg) 88%, transparent);\r\n    color: var(--fqa-wide-muted);\r\n    font-size: 14px;\r\n    letter-spacing: 0.08em;\r\n    cursor: wait;\r\n}\r\n\r\n#fqa-wide-reader-entry {\r\n    position: fixed;\r\n    z-index: 2147482800;\r\n    top: 50%;\r\n    right: 18px;\r\n    min-width: 48px;\r\n    padding: 12px 9px;\r\n    border: 1px solid rgba(31, 35, 41, 0.1);\r\n    border-radius: 10px;\r\n    background: #fff;\r\n    box-shadow: 0 6px 20px rgba(31, 35, 41, 0.12);\r\n    color: #292824;\r\n    font: 13px/1.35 system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;\r\n    writing-mode: vertical-rl;\r\n    cursor: pointer;\r\n    translate: 0 -50%;\r\n}\r\n\r\n#fqa-wide-reader-entry:hover,\r\n#fqa-wide-reader-entry:focus-visible {\r\n    border-color: #a94b3b;\r\n    outline: 0;\r\n    color: #a94b3b;\r\n}\r\n\r\n#fqa-wide-reader-root[data-theme='dark'] {\r\n    --fqa-wide-bg: #11110f;\r\n    --fqa-wide-panel: #191916;\r\n    --fqa-wide-text: #d4d1ca;\r\n    --fqa-wide-muted: #969189;\r\n    --fqa-wide-line: rgba(255, 255, 255, 0.1);\r\n    --fqa-wide-accent: #c66a58;\r\n    color-scheme: dark;\r\n}\r\n\r\n#fqa-wide-reader-root[data-theme='paper'] {\r\n    --fqa-wide-bg: #e9dfc7;\r\n    --fqa-wide-panel: #f1e8d4;\r\n    --fqa-wide-text: #3d3428;\r\n    --fqa-wide-muted: #7b6d59;\r\n    --fqa-wide-line: rgba(86, 67, 43, 0.14);\r\n    --fqa-wide-accent: #9a5c32;\r\n}\r\n\r\n#fqa-wide-reader-root[data-theme='green'] {\r\n    --fqa-wide-bg: #dce8d5;\r\n    --fqa-wide-panel: #e7f0e1;\r\n    --fqa-wide-text: #29352a;\r\n    --fqa-wide-muted: #607060;\r\n    --fqa-wide-line: rgba(43, 73, 48, 0.13);\r\n    --fqa-wide-accent: #4f7655;\r\n}\r\n\r\n#fqa-wide-reader-root[data-theme='gray'] {\r\n    --fqa-wide-bg: #dfe2e5;\r\n    --fqa-wide-panel: #e9ebed;\r\n    --fqa-wide-text: #303438;\r\n    --fqa-wide-muted: #687078;\r\n    --fqa-wide-line: rgba(50, 58, 66, 0.13);\r\n    --fqa-wide-accent: #526f89;\r\n}\r\n\r\n@media (prefers-color-scheme: dark) {\r\n    #fqa-wide-reader-root[data-theme='system'] {\r\n        --fqa-wide-bg: #11110f;\r\n        --fqa-wide-panel: #191916;\r\n        --fqa-wide-text: #d4d1ca;\r\n        --fqa-wide-muted: #969189;\r\n        --fqa-wide-line: rgba(255, 255, 255, 0.1);\r\n        --fqa-wide-accent: #c66a58;\r\n        color-scheme: dark;\r\n    }\r\n}\r\n\r\n#fqa-wide-reader-root,\r\n#fqa-wide-reader-root * {\r\n    box-sizing: border-box;\r\n}\r\n\r\n#fqa-wide-reader-root button,\r\n#fqa-wide-reader-root input,\r\n#fqa-wide-reader-root select {\r\n    color: inherit;\r\n    font: inherit;\r\n}\r\n\r\n.fqa-wide-frame {\r\n    position: absolute;\r\n    top: 58px;\r\n    right: var(--fqa-wide-margin);\r\n    bottom: 52px;\r\n    left: var(--fqa-wide-margin);\r\n    overflow: hidden;\r\n    scrollbar-width: none;\r\n}\r\n\r\n.fqa-wide-frame::-webkit-scrollbar {\r\n    display: none;\r\n}\r\n\r\n.fqa-wide-article {\r\n    width: 100%;\r\n    height: 100%;\r\n    overflow: visible;\r\n    column-width: calc((100vw - var(--fqa-wide-margin) * 2 - var(--fqa-wide-gap)) / 2);\r\n    column-gap: var(--fqa-wide-gap);\r\n    column-fill: auto;\r\n    column-rule: 1px solid var(--fqa-wide-line);\r\n    font-family: var(--fqa-wide-font-family, 'Microsoft YaHei', sans-serif);\r\n    font-size: var(--fqa-wide-font-size);\r\n    line-height: var(--fqa-wide-line-height);\r\n    letter-spacing: 0;\r\n    text-align: justify;\r\n    text-justify: inter-ideograph;\r\n}\r\n\r\n.fqa-wide-article h1 {\r\n    margin: 0 0 1.45em;\r\n    break-after: avoid;\r\n    font-size: 1.28em;\r\n    font-weight: 600;\r\n    line-height: 1.4;\r\n}\r\n\r\n/* 标准规则与 Chromium 旧规则同时声明，确保预载章节从新物理页开始。 */\r\n.fqa-wide-chapter-break {\r\n    width: 100%;\r\n    min-height: 0;\r\n    padding: 0;\r\n    border: 0;\r\n    margin: 0;\r\n    break-after: column;\r\n    -webkit-column-break-after: always;\r\n}\r\n\r\n.fqa-wide-chapter-heading.fqa-wide-continuation {\r\n    break-before: column;\r\n    -webkit-column-break-before: always;\r\n}\r\n\r\n.fqa-wide-article p {\r\n    margin: 0 0 0.36em;\r\n    text-indent: 2em;\r\n    orphans: 2;\r\n    widows: 2;\r\n}\r\n\r\n.fqa-wide-article img,\r\n.fqa-wide-article figure {\r\n    max-width: 100%;\r\n    max-height: calc(100% - 24px);\r\n    break-inside: avoid;\r\n    object-fit: contain;\r\n}\r\n\r\n.fqa-wide-edge {\r\n    position: absolute;\r\n    z-index: 3;\r\n    top: 58px;\r\n    bottom: 52px;\r\n    width: max(44px, calc(var(--fqa-wide-margin) - 12px));\r\n    border: 0;\r\n    background: transparent;\r\n    color: var(--fqa-wide-muted);\r\n    cursor: pointer;\r\n    opacity: 0;\r\n    transition: opacity 0.14s, background-color 0.14s;\r\n}\r\n\r\n.fqa-wide-edge:hover,\r\n.fqa-wide-edge:focus-visible {\r\n    opacity: 1;\r\n    outline: 0;\r\n    background: color-mix(in srgb, var(--fqa-wide-text) 5%, transparent);\r\n}\r\n\r\n.fqa-wide-edge-left { left: 0; }\r\n.fqa-wide-edge-right { right: 0; }\r\n\r\n.fqa-wide-top-sensor,\r\n.fqa-wide-bottom-sensor {\r\n    position: absolute;\r\n    z-index: 4;\r\n    right: 0;\r\n    left: 0;\r\n    height: 30px;\r\n}\r\n\r\n.fqa-wide-top-sensor { top: 0; }\r\n.fqa-wide-bottom-sensor { bottom: 0; }\r\n\r\n.fqa-wide-controls {\r\n    position: absolute;\r\n    z-index: 5;\r\n    right: 16px;\r\n    left: 16px;\r\n    display: flex;\r\n    align-items: center;\r\n    min-height: 42px;\r\n    padding: 4px 8px;\r\n    border: 1px solid var(--fqa-wide-line);\r\n    border-radius: 7px;\r\n    background: color-mix(in srgb, var(--fqa-wide-panel) 96%, transparent);\r\n    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);\r\n    opacity: 0;\r\n    transition: opacity 0.14s, translate 0.14s;\r\n}\r\n\r\n.fqa-wide-top-controls { top: 12px; gap: 4px; translate: 0 -8px; }\r\n.fqa-wide-bottom-controls { bottom: 12px; justify-content: space-between; translate: 0 8px; }\r\n\r\n.fqa-wide-top-sensor:hover + .fqa-wide-top-controls,\r\n.fqa-wide-top-controls:hover,\r\n.fqa-wide-top-controls:focus-within,\r\n.fqa-wide-bottom-sensor:hover + .fqa-wide-bottom-controls,\r\n.fqa-wide-bottom-controls:hover,\r\n.fqa-wide-bottom-controls:focus-within {\r\n    opacity: 1;\r\n    translate: 0;\r\n}\r\n\r\n.fqa-wide-controls button {\r\n    min-height: 34px;\r\n    padding: 6px 10px;\r\n    border: 0;\r\n    border-radius: 5px;\r\n    background: transparent;\r\n    cursor: pointer;\r\n}\r\n\r\n.fqa-wide-controls button:hover,\r\n.fqa-wide-controls button:focus-visible {\r\n    outline: 0;\r\n    background: color-mix(in srgb, var(--fqa-wide-text) 7%, transparent);\r\n}\r\n\r\n.fqa-wide-title {\r\n    min-width: 0;\r\n    margin-left: 6px;\r\n    overflow: hidden;\r\n    color: var(--fqa-wide-muted);\r\n    font-size: 13px;\r\n    text-overflow: ellipsis;\r\n    white-space: nowrap;\r\n}\r\n\r\n.fqa-wide-top-controls > .fqa-wide-title {\r\n    flex: 1 1 auto;\r\n}\r\n\r\n.fqa-wide-exit {\r\n    flex: 0 0 auto;\r\n    margin-left: 0;\r\n}\r\n\r\n.fqa-wide-account-button {\r\n    display: inline-flex;\r\n    align-items: center;\r\n    gap: 7px;\r\n    max-width: 150px;\r\n}\r\n\r\n.fqa-wide-account {\r\n    position: relative;\r\n    flex: 0 0 auto;\r\n    margin-left: auto;\r\n}\r\n\r\n.fqa-wide-account-button img {\r\n    width: 24px;\r\n    height: 24px;\r\n    border-radius: 50%;\r\n    object-fit: cover;\r\n}\r\n\r\n.fqa-wide-account-button span {\r\n    overflow: hidden;\r\n    text-overflow: ellipsis;\r\n    white-space: nowrap;\r\n}\r\n\r\n.fqa-wide-account-menu {\r\n    position: absolute;\r\n    z-index: 7;\r\n    top: calc(100% + 8px);\r\n    right: 0;\r\n    display: grid;\r\n    min-width: 176px;\r\n    overflow: hidden;\r\n    border: 1px solid var(--fqa-wide-line);\r\n    border-radius: 10px;\r\n    background: var(--fqa-wide-panel);\r\n    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.16);\r\n}\r\n\r\n.fqa-wide-account-menu a,\r\n.fqa-wide-account-menu button {\r\n    min-height: 40px;\r\n    padding: 9px 14px;\r\n    border: 0;\r\n    border-radius: 0;\r\n    background: transparent;\r\n    color: var(--fqa-wide-text);\r\n    text-align: left;\r\n    text-decoration: none;\r\n    cursor: pointer;\r\n}\r\n\r\n.fqa-wide-account-menu a:hover,\r\n.fqa-wide-account-menu button:hover {\r\n    background: color-mix(in srgb, var(--fqa-wide-text) 7%, transparent);\r\n}\r\n\r\n.fqa-wide-account-summary {\r\n    padding: 11px 14px;\r\n    border-bottom: 1px solid var(--fqa-wide-line);\r\n    color: var(--fqa-wide-muted);\r\n    font-size: 12px;\r\n}\r\n\r\n.fqa-wide-page-labels {\r\n    position: absolute;\r\n    z-index: 2;\r\n    right: var(--fqa-wide-margin);\r\n    bottom: 16px;\r\n    left: var(--fqa-wide-margin);\r\n    display: grid;\r\n    grid-template-columns: repeat(2, minmax(0, 1fr));\r\n    gap: var(--fqa-wide-gap);\r\n    color: var(--fqa-wide-muted);\r\n    font-size: 11px;\r\n    font-variant-numeric: tabular-nums;\r\n    pointer-events: none;\r\n}\r\n\r\n.fqa-wide-page-labels output {\r\n    overflow: hidden;\r\n    text-align: center;\r\n    text-overflow: ellipsis;\r\n    white-space: nowrap;\r\n}\r\n\r\n/* 最后一章之后保留完整尾页，避免完成提示被拆到相邻栏。 */\r\n.fqa-wide-terminal {\r\n    display: flex;\r\n    height: 100%;\r\n    break-before: column;\r\n    break-inside: avoid;\r\n    flex-direction: column;\r\n    align-items: center;\r\n    justify-content: center;\r\n    gap: 12px;\r\n    color: var(--fqa-wide-muted);\r\n    text-align: center;\r\n}\r\n\r\n.fqa-wide-terminal-ornament {\r\n    color: var(--fqa-wide-accent);\r\n    font-size: 28px;\r\n}\r\n\r\n.fqa-wide-terminal strong {\r\n    color: var(--fqa-wide-text);\r\n    font-size: 1.1em;\r\n    font-weight: 500;\r\n}\r\n\r\n.fqa-wide-terminal span:last-child {\r\n    font-size: 13px;\r\n}\r\n\r\n.fqa-wide-scrim {\r\n    position: absolute;\r\n    z-index: 8;\r\n    inset: 0;\r\n    background: rgba(0, 0, 0, 0.18);\r\n}\r\n\r\n.fqa-wide-drawer,\r\n.fqa-wide-settings {\r\n    height: 100%;\r\n    border-right: 1px solid var(--fqa-wide-line);\r\n    background: var(--fqa-wide-panel);\r\n    box-shadow: 16px 0 40px rgba(0, 0, 0, 0.12);\r\n}\r\n\r\n.fqa-wide-drawer {\r\n    display: flex;\r\n    flex-direction: column;\r\n    width: min(380px, 88vw);\r\n    padding: 18px 12px 12px;\r\n    min-height: 0;\r\n}\r\n\r\n.fqa-wide-panel-heading {\r\n    display: flex;\r\n    align-items: center;\r\n    justify-content: space-between;\r\n    margin-bottom: 14px;\r\n    padding: 0 6px;\r\n}\r\n\r\n.fqa-wide-close {\r\n    display: grid;\r\n    width: 32px;\r\n    min-width: 32px;\r\n    height: 32px;\r\n    padding: 0;\r\n    place-items: center;\r\n    border: 1px solid var(--fqa-wide-line);\r\n    border-radius: 50%;\r\n    background: color-mix(in srgb, var(--fqa-wide-text) 4%, transparent);\r\n    color: var(--fqa-wide-muted);\r\n    font-size: 21px;\r\n    line-height: 1;\r\n    cursor: pointer;\r\n    transition: rotate 0.16s, color 0.16s, background-color 0.16s;\r\n}\r\n\r\n.fqa-wide-close:hover,\r\n.fqa-wide-close:focus-visible {\r\n    outline: 0;\r\n    rotate: 90deg;\r\n    background: color-mix(in srgb, var(--fqa-wide-accent) 12%, transparent);\r\n    color: var(--fqa-wide-accent);\r\n}\r\n\r\n.fqa-wide-search {\r\n    width: calc(100% - 12px);\r\n    min-height: 38px;\r\n    margin: 0 6px 12px;\r\n    padding: 0 10px;\r\n    border: 1px solid var(--fqa-wide-line);\r\n    border-radius: 5px;\r\n    background: transparent;\r\n}\r\n\r\n.fqa-wide-directory-list {\r\n    flex: 1;\r\n    min-height: 0;\r\n    overflow: auto;\r\n    overscroll-behavior: contain;\r\n    scrollbar-color: var(--fqa-wide-muted) transparent;\r\n}\r\n\r\n.fqa-wide-directory-list a {\r\n    display: block;\r\n    overflow: hidden;\r\n    padding: 9px 10px;\r\n    border-bottom: 1px solid var(--fqa-wide-line);\r\n    color: var(--fqa-wide-text);\r\n    text-decoration: none;\r\n    text-overflow: ellipsis;\r\n    white-space: nowrap;\r\n}\r\n\r\n.fqa-wide-directory-list a[aria-current='page'] {\r\n    padding-left: 8px;\r\n    border-left: 2px solid var(--fqa-wide-accent);\r\n    color: var(--fqa-wide-accent);\r\n}\r\n\r\n.fqa-wide-settings {\r\n    width: min(360px, 88vw);\r\n    padding: 18px;\r\n}\r\n\r\n.fqa-wide-field {\r\n    display: grid;\r\n    grid-template-columns: 90px 1fr 48px;\r\n    align-items: center;\r\n    gap: 8px;\r\n    margin: 15px 0;\r\n    font-size: 13px;\r\n}\r\n\r\n.fqa-wide-field input { width: 100%; accent-color: var(--fqa-wide-accent); }\r\n.fqa-wide-field output { color: var(--fqa-wide-muted); text-align: right; }\r\n\r\n.fqa-wide-themes {\r\n    display: grid;\r\n    grid-template-columns: repeat(3, 1fr);\r\n    gap: 7px;\r\n    margin-top: 12px;\r\n    border: 0;\r\n}\r\n\r\n.fqa-wide-themes button {\r\n    min-height: 34px;\r\n    border: 1px solid var(--fqa-wide-line);\r\n    border-radius: 7px;\r\n    background: var(--fqa-wide-panel);\r\n    cursor: pointer;\r\n}\r\n\r\n.fqa-wide-themes button[aria-pressed='true'] { background: var(--fqa-wide-accent); color: #fff; }\r\n\r\n.fqa-wide-themes button::before {\r\n    content: '';\r\n    display: inline-block;\r\n    width: 10px;\r\n    height: 10px;\r\n    margin-right: 6px;\r\n    border: 1px solid rgba(0, 0, 0, 0.14);\r\n    border-radius: 50%;\r\n    vertical-align: -1px;\r\n    background: #f6f3ed;\r\n}\r\n\r\n.fqa-wide-themes button[data-theme='paper']::before { background: #e9dfc7; }\r\n.fqa-wide-themes button[data-theme='green']::before { background: #dce8d5; }\r\n.fqa-wide-themes button[data-theme='gray']::before { background: #dfe2e5; }\r\n.fqa-wide-themes button[data-theme='dark']::before { background: #191916; }\r\n\r\n.fqa-wide-fonts {\r\n    display: grid;\r\n    grid-template-columns: 90px 1fr;\r\n    align-items: center;\r\n    gap: 8px;\r\n    margin: 18px 0 8px;\r\n    font-size: 13px;\r\n}\r\n\r\n.fqa-wide-section-label { color: var(--fqa-wide-text); }\r\n\r\n.fqa-wide-select {\r\n    min-height: 36px;\r\n    padding: 0 10px;\r\n    border: 1px solid var(--fqa-wide-line);\r\n    border-radius: 6px;\r\n    background: var(--fqa-wide-panel);\r\n}\r\n\r\n.fqa-wide-motion-next { animation: fqa-wide-next 0.15s ease-out; }\r\n.fqa-wide-motion-previous { animation: fqa-wide-previous 0.15s ease-out; }\r\n\r\n@keyframes fqa-wide-next {\r\n    from { opacity: 0.76; translate: 7px; }\r\n    to { opacity: 1; translate: 0; }\r\n}\r\n\r\n@keyframes fqa-wide-previous {\r\n    from { opacity: 0.76; translate: -7px; }\r\n    to { opacity: 1; translate: 0; }\r\n}\r\n\r\n@media (max-width: 919px) {\r\n    .fqa-wide-frame {\r\n        right: max(32px, min(var(--fqa-wide-margin), 8vw));\r\n        left: max(32px, min(var(--fqa-wide-margin), 8vw));\r\n    }\r\n\r\n    .fqa-wide-article {\r\n        column-width: calc(100vw - max(64px, min(var(--fqa-wide-margin) * 2, 16vw)));\r\n        column-rule: 0;\r\n    }\r\n\r\n    .fqa-wide-page-labels {\r\n        right: max(32px, min(var(--fqa-wide-margin), 8vw));\r\n        left: max(32px, min(var(--fqa-wide-margin), 8vw));\r\n        grid-template-columns: 1fr;\r\n    }\r\n}\r\n\r\n@media (prefers-reduced-motion: reduce) {\r\n    #fqa-wide-reader-root *,\r\n    #fqa-wide-reader-root *::before,\r\n    #fqa-wide-reader-root *::after {\r\n        transition-duration: 1ms !important;\r\n        animation-duration: 1ms !important;\r\n    }\r\n}\r\n";
   function createReaderChapterUrl(itemId) {
     return `/reader/${encodeURIComponent(itemId)}?enter_from=reader`;
   }
@@ -2747,7 +2766,7 @@
     }
   }
   const name = "fanqie-assistant-wide-reader";
-  const version = "0.3.10";
+  const version = "0.3.11";
   const _hoisted_1$8 = {
     class: "fqa-set-dialog",
     role: "dialog",
@@ -3695,6 +3714,10 @@
     if (runtime !== current || itemId === current.snapshot.itemId) return;
     chapterEndNavigationIntent.clear(current.snapshot.itemId);
     beginWideReaderTransition();
+    if (current.snapshot.fromWeb) {
+      window.location.replace(createReaderChapterUrl(itemId));
+      return;
+    }
     replaceReaderChapter(unsafeWindow.history, itemId);
   }
   function openDirectory(current) {
@@ -4068,6 +4091,7 @@
     }
   );
   let currentBook = null;
+  const initialPath = window.location.pathname;
   let latestItemId = null;
   const SCRIPT_CONTAINER_ID = "fqa-reader-content";
   let comicObserver = null;
@@ -4129,7 +4153,7 @@
     }
   }
   async function insertContent() {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x;
     const itemId = ((_a = window.location.pathname.split("/").pop()) == null ? void 0 : _a.substring(0, 19)) || "";
     if (!itemId) {
       console.warn("No item_id found in URL");
@@ -4139,15 +4163,31 @@
     beginWideReaderTransition();
     let chapter;
     try {
-      chapter = await getChapter(itemId);
+      chapter = await withDeadline(getChapter(itemId), 12e3);
+      if (!(chapter == null ? void 0 : chapter.content) || chapter.content === "Invalid") throw new Error("Missing chapter content");
     } catch (error) {
-      failWideReaderTransition();
-      throw error;
-    }
-    if (!chapter) {
-      console.warn("No chapter found for item_id:", itemId);
-      failWideReaderTransition();
-      return;
+      if (latestItemId !== itemId) return;
+      console.warn("[fqa] Falling back to visible chapter", error);
+      const data = (_c = (_b = unsafeWindow.__INITIAL_STATE__) == null ? void 0 : _b.reader) == null ? void 0 : _c.chapterData;
+      if ((data == null ? void 0 : data.itemId) && String(data.itemId) !== itemId) {
+        if (window.location.pathname !== initialPath) window.location.replace(window.location.href);
+        else failWideReaderTransition();
+        return;
+      }
+      const native = await waitForReaderContent(() => latestItemId === itemId, true);
+      if (latestItemId !== itemId) return;
+      if (!native) {
+        failWideReaderTransition();
+        return;
+      }
+      chapter = {
+        content: native.innerHTML,
+        novel_data: {
+          title: (data == null ? void 0 : data.title) || ((_d = document.querySelector(".muye-reader-title")) == null ? void 0 : _d.textContent),
+          book_id: data == null ? void 0 : data.bookId
+        },
+        fromWeb: true
+      };
     }
     if (latestItemId !== itemId) {
       console.debug("Stale chapter response discarded:", itemId);
@@ -4155,9 +4195,10 @@
     }
     console.log("Chapter:", chapter);
     const pageState = unsafeWindow.__INITIAL_STATE__;
-    const chapterTitle = ((_b = chapter.novel_data) == null ? void 0 : _b.title) || ((_d = (_c = pageState == null ? void 0 : pageState.reader) == null ? void 0 : _c.chapterData) == null ? void 0 : _d.title);
+    let textSource;
+    const chapterTitle = ((_e = chapter.novel_data) == null ? void 0 : _e.title) || ((_g = (_f = pageState == null ? void 0 : pageState.reader) == null ? void 0 : _f.chapterData) == null ? void 0 : _g.title);
     if (typeof chapter.content === "string") {
-      void applyBookCss((_e = chapter.novel_data) == null ? void 0 : _e.css_map, "#fqa-reader-content");
+      void applyBookCss((_h = chapter.novel_data) == null ? void 0 : _h.css_map, "#fqa-reader-content");
       const dp = new DOMParser();
       const doc = dp.parseFromString(chapter.content, "text/html");
       const body = doc.body;
@@ -4166,7 +4207,7 @@
       let toProcess = article || body;
       processFootnotes(toProcess);
       for (let i2 = 0; i2 < toProcess.childNodes.length; i2++) {
-        if (i2 < 2 && ((_g = (_f = toProcess.childNodes[i2]) == null ? void 0 : _f.innerHTML) == null ? void 0 : _g.includes(chapterTitle))) {
+        if (i2 < 2 && ((_j = (_i = toProcess.childNodes[i2]) == null ? void 0 : _i.innerHTML) == null ? void 0 : _j.includes(chapterTitle))) {
           toProcess.removeChild(toProcess.childNodes[i2]);
           break;
         }
@@ -4176,11 +4217,16 @@
         article.innerHTML = toProcess.innerHTML;
         toProcess = article;
       }
-      const readerContainer = document.querySelector("div.muye-reader-content:not(.fqa)");
+      const readerContainer = await waitForReaderContent(() => latestItemId === itemId);
+      if (latestItemId !== itemId) return;
       if (readerContainer) {
         const scriptContainer = ensureScriptContainer(readerContainer, false);
         scriptContainer.appendChild(toProcess);
         bindFootnoteInteraction(scriptContainer);
+        textSource = scriptContainer;
+      } else {
+        textSource = document.createElement("div");
+        textSource.append(toProcess);
       }
     } else if (chapter.content.picInfos) {
       if (chapter.content.encrypt) {
@@ -4259,7 +4305,7 @@
     }
     const muyeReaderTitle = document.querySelector("h1.muye-reader-title");
     let muyeReaderSubtitle = document.querySelector("div.muye-reader-subtitle");
-    (_h = document.querySelector("#fqa-subtitle")) == null ? void 0 : _h.remove();
+    (_k = document.querySelector("#fqa-subtitle")) == null ? void 0 : _k.remove();
     if (muyeReaderSubtitle) {
       let _cloned = cloneElement(muyeReaderSubtitle);
       muyeReaderSubtitle.classList.add("fqa-hide");
@@ -4273,18 +4319,18 @@
       muyeReaderTitle.textContent = chapterTitle;
     }
     console.log("Current book:", currentBook);
-    const chapterBookId = ((_i = chapter.novel_data) == null ? void 0 : _i.book_id) || ((_k = (_j = pageState == null ? void 0 : pageState.reader) == null ? void 0 : _j.chapterData) == null ? void 0 : _k.bookId);
+    const chapterBookId = ((_l = chapter.novel_data) == null ? void 0 : _l.book_id) || ((_n = (_m = pageState == null ? void 0 : pageState.reader) == null ? void 0 : _m.chapterData) == null ? void 0 : _n.bookId);
     if (chapterBookId && (!currentBook || currentBook.book_id !== chapterBookId)) {
       try {
-        currentBook = await getBookInfoAndCatalog(chapterBookId);
+        currentBook = await withDeadline(getBookInfoAndCatalog(chapterBookId), 6e3);
       } catch (error) {
         console.warn("[fqa:目录] 书籍详情加载失败，改用当前页面信息和目录后备", error);
         try {
-          const catalog = await getCatalog(chapterBookId);
+          const catalog = await withDeadline(getCatalog(chapterBookId), 5e3);
           currentBook = {
             book_id: chapterBookId,
-            title: ((_m = (_l = pageState == null ? void 0 : pageState.reader) == null ? void 0 : _l.chapterData) == null ? void 0 : _m.bookName) || "当前书籍",
-            author: ((_o = (_n = pageState == null ? void 0 : pageState.reader) == null ? void 0 : _n.chapterData) == null ? void 0 : _o.author) || "",
+            title: ((_p = (_o = pageState == null ? void 0 : pageState.reader) == null ? void 0 : _o.chapterData) == null ? void 0 : _p.bookName) || "当前书籍",
+            author: ((_r = (_q = pageState == null ? void 0 : pageState.reader) == null ? void 0 : _q.chapterData) == null ? void 0 : _r.author) || "",
             cover_url: "",
             summary: "",
             update_time: "",
@@ -4300,6 +4346,7 @@
       }
       console.log("Current book:", currentBook);
     }
+    if (latestItemId !== itemId) return;
     if (currentBook && currentBook.chapter_list) {
       const currentChapterItem = currentBook.chapter_list.find((c) => c.item_id === itemId);
       if (currentChapterItem) {
@@ -4333,29 +4380,31 @@
         }
       }
     }
-    const enhancedContent = document.getElementById(SCRIPT_CONTAINER_ID);
+    if (latestItemId !== itemId) return;
+    const enhancedContent = textSource ?? document.getElementById(SCRIPT_CONTAINER_ID);
     if (enhancedContent) {
       syncWideReader({
         itemId,
         title: chapterTitle || "当前章节",
         book: currentBook,
         source: enhancedContent,
+        fromWeb: chapter.fromWeb,
         comic: typeof chapter.content !== "string"
       });
-      if (currentBook && typeof chapter.content === "string") {
+      if (!chapter.fromWeb && currentBook && typeof chapter.content === "string") {
         void preloadWideReaderContinuation(itemId, currentBook);
       }
       const chapterList = (currentBook == null ? void 0 : currentBook.chapter_list) ?? [];
       const chapterIndex = chapterList.findIndex((item) => item.item_id === itemId);
-      const initialChapter = (_p = pageState == null ? void 0 : pageState.reader) == null ? void 0 : _p.chapterData;
+      const initialChapter = (_s = pageState == null ? void 0 : pageState.reader) == null ? void 0 : _s.chapterData;
       const initialStateMatches = String((initialChapter == null ? void 0 : initialChapter.itemId) ?? "") === itemId;
       if (chapterBookId) {
         void syncReadingProgress({
           bookId: String(chapterBookId),
           itemId,
           chapterIndex,
-          chapterOrder: ((_q = chapter.novel_data) == null ? void 0 : _q.order) ?? ((_r = chapter.novel_data) == null ? void 0 : _r.chapter_order) ?? ((_s = chapter.novel_data) == null ? void 0 : _s.real_chapter_order) ?? (initialStateMatches ? initialChapter == null ? void 0 : initialChapter.order : void 0),
-          genre: ((_t = chapter.novel_data) == null ? void 0 : _t.genre) ?? ((_u = chapter.novel_data) == null ? void 0 : _u.gender) ?? (initialChapter == null ? void 0 : initialChapter.genre) ?? 0
+          chapterOrder: ((_t = chapter.novel_data) == null ? void 0 : _t.order) ?? ((_u = chapter.novel_data) == null ? void 0 : _u.chapter_order) ?? ((_v = chapter.novel_data) == null ? void 0 : _v.real_chapter_order) ?? (initialStateMatches ? initialChapter == null ? void 0 : initialChapter.order : void 0),
+          genre: ((_w = chapter.novel_data) == null ? void 0 : _w.genre) ?? ((_x = chapter.novel_data) == null ? void 0 : _x.gender) ?? (initialChapter == null ? void 0 : initialChapter.genre) ?? 0
         });
       }
     }
@@ -4365,6 +4414,7 @@
   }
   async function onReaderRouteChange(_previous) {
     if (!readerFilter(window.location.pathname, new URLSearchParams(window.location.search))) {
+      latestItemId = null;
       leaveWideReaderPage();
     }
   }
@@ -7208,7 +7258,11 @@
     await inject();
     initUserStyle();
     await ensureDevice();
-    await init();
+    try {
+      await withDeadline(init(), 5e3);
+    } catch (error) {
+      console.warn("[fqa] Login check failed", error);
+    }
     void onLoad();
   }
   mainInit();
