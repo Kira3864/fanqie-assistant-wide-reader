@@ -4,7 +4,7 @@ export interface ClosestTarget {
 }
 
 /** 分页阅读支持的键盘按键。 */
-const PAGE_TURN_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown'])
+const PAGE_TURN_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', ' '])
 
 /** 滚轮累计触发一次翻页所需的最小位移。 */
 const WHEEL_TURN_THRESHOLD = 80

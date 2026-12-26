@@ -532,6 +532,7 @@ async function insertContent() {
         syncWideReader({
             itemId,
             title: chapterTitle || '当前章节',
+            bookId: chapterBookId ? String(chapterBookId) : undefined,
             book: currentBook,
             source: enhancedContent,
             comic: typeof chapter.content !== 'string',

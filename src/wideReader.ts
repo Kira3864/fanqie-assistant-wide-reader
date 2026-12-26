@@ -1,3 +1,5 @@
+import { renderReviews } from './readerComments'
+import { requestReviews, type ReviewTarget } from './api/readerComments'
 import { watch } from 'vue'
 import type { Book, ChapterItem } from './types'
 import { DEFAULT_SETTINGS, flushSettings, settings } from './settings'
@@ -17,6 +19,7 @@ import {
     shouldTurnPageForWheel,
 } from './wideReaderInteraction'
 import {
+    ChapterColumnHistory,
     buildColumnPageMap,
     calculateChapterBreakFill,
     calculateCurrentSpreads,
@@ -32,9 +35,13 @@ import {
 export interface WideReaderSnapshot {
     itemId: string
     title: string
+    bookId?: string
     book: Book | null
     source: HTMLElement
     comic: boolean
+    continuation?: WideReaderContinuation | null
+    resumeOffset?: number
+    resumePosition?: SavedPosition
 }
 
 /** 已提前加载、可与当前章末页并排展示的下一章快照。 */
@@ -61,6 +68,7 @@ interface WideReaderRuntime {
     article: HTMLElement
     pageLabels: [HTMLOutputElement, HTMLOutputElement]
     snapshot: WideReaderSnapshot
+    anchor?: SavedPosition | null
     spread: number
     columnOffset: number
     /** 反向切章期间持续锁定上一章末屏，直到预取内容完成最终测量。 */
@@ -97,6 +105,7 @@ let previousDocumentOverflow: string | null = null
 /** 跨章节复用同一滚轮控制器，避免切章后将惯性尾部识别成第二次翻页。 */
 const wheelPageTurnController = new WheelPageTurnController()
 /** 跨重复挂载保存反向切章目标，避免页面二次初始化消费一次性标记。 */
+const columnHistory = new ChapterColumnHistory()
 const chapterEndNavigationIntent = new ChapterEndNavigationIntent()
 
 /**
@@ -122,10 +131,12 @@ export function syncWideReaderContinuation(
     currentItemId: string,
     continuation: WideReaderContinuation | null,
 ): void {
-    if (!runtime || runtime.snapshot.itemId !== currentItemId) return
+    if (lastSnapshot?.itemId !== currentItemId) return
+    lastSnapshot.continuation = continuation
+    if (!runtime || runtime.snapshot !== lastSnapshot) return
     runtime.article.querySelectorAll('.fqa-wide-continuation').forEach((element) => element.remove())
     if (continuation) {
-        appendChapter(runtime.article, continuation.itemId, continuation.title, continuation.source, true)
+        appendChapter(runtime.article, continuation.itemId, continuation.title, continuation.source, true, runtime.snapshot.bookId || runtime.snapshot.book?.book_id)
     } else {
         appendTerminalPage(runtime.article)
     }
@@ -152,6 +163,7 @@ export function failWideReaderTransition(): void {
 /** 离开阅读页时清理分页层、恢复入口和章节快照。 */
 export function leaveWideReaderPage(): void {
     lastSnapshot = null
+    columnHistory.clear()
     chapterEndNavigationIntent.clear()
     removeWideReaderEntry()
     unmountWideReader()
@@ -160,6 +172,9 @@ export function leaveWideReaderPage(): void {
 /** 退出当前分页层并恢复网页滚动。 */
 export function unmountWideReader(): void {
     if (!runtime) return
+    if (runtime.layout.columnsPerSpread === 2) runtime.snapshot.resumeOffset = runtime.columnOffset
+    runtime.snapshot.resumePosition = runtime.anchor ?? undefined
+    stopBubbles()
     runtime.cleanup.forEach((dispose) => dispose())
     runtime.root.remove()
     runtime = null
@@ -183,6 +198,7 @@ function mountWideReader(snapshot: WideReaderSnapshot): void {
 
     const root = document.createElement('main')
     root.id = ROOT_ID
+    root.tabIndex = -1
     root.dataset.theme = settings.wideReaderTheme
     root.setAttribute('aria-label', '沉浸式分页阅读器')
     applyReaderVariables(root)
@@ -198,7 +214,14 @@ function mountWideReader(snapshot: WideReaderSnapshot): void {
     title.textContent = snapshot.book?.title || snapshot.title
     const exitButton = createButton('退出分页', '退出沉浸式分页阅读')
     exitButton.classList.add('fqa-wide-exit')
-    topControls.append(directoryButton, settingsButton, title, accountContainer, exitButton)
+    topControls.append(directoryButton, settingsButton)
+    const book = snapshot.bookId || snapshot.book?.book_id
+    if (book) {
+        const reviews = createButton('书评', '查看书评')
+        reviews.onclick = () => openReviews(nextRuntime, { book })
+        topControls.append(reviews)
+    }
+    topControls.append(title, accountContainer, exitButton)
 
     const leftButton = createButton('‹', '上一页')
     leftButton.className = 'fqa-wide-edge fqa-wide-edge-left'
@@ -208,7 +231,10 @@ function mountWideReader(snapshot: WideReaderSnapshot): void {
     const frame = createElement('div', 'fqa-wide-frame')
     const article = createElement('article', 'fqa-wide-article')
     article.setAttribute('aria-label', snapshot.title)
-    appendChapter(article, snapshot.itemId, snapshot.title, snapshot.source, false)
+    appendChapter(article, snapshot.itemId, snapshot.title, snapshot.source, false, book)
+    const next = snapshot.continuation
+    if (next) appendChapter(article, next.itemId, next.title, next.source, true, book)
+    else if (next === null) appendTerminalPage(article)
     // DOM 克隆不会复制事件监听器，因此在分页文章上重新绑定脚注交互。
     bindFootnoteInteraction(article)
     frame.append(article)
@@ -253,7 +279,8 @@ function mountWideReader(snapshot: WideReaderSnapshot): void {
         pageLabels: [leftPageLabel, rightPageLabel],
         snapshot,
         spread: 0,
-        columnOffset: 0,
+        columnOffset: snapshot.resumeOffset ?? 0,
+        anchor: snapshot.resumePosition,
         openAtEnd,
         layout: {
             columnsPerSpread: 2,
@@ -279,7 +306,7 @@ function mountWideReader(snapshot: WideReaderSnapshot): void {
     })
     requestAnimationFrame(() => {
         if (runtime !== nextRuntime) return
-        measureAndRestore(nextRuntime)
+        measureAndRestore(nextRuntime, nextRuntime.anchor)
     })
 }
 
@@ -303,6 +330,7 @@ function appendChapter(
     title: string,
     source: HTMLElement,
     continuation: boolean,
+    book?: string,
 ): void {
     if (continuation) {
         const chapterBreak = createElement('div', 'fqa-wide-chapter-break fqa-wide-continuation')
@@ -320,6 +348,8 @@ function appendChapter(
     article.append(heading)
     const startIndex = article.children.length
     appendChapterContent(article, source)
+
+    if (book) registerParagraphs(article, startIndex, itemId, book)
     if (continuation) {
         for (let index = startIndex; index < article.children.length; index += 1) {
             const child = article.children.item(index)
@@ -347,8 +377,12 @@ function bindReaderEvents(
     current: WideReaderRuntime,
     controls: WideReaderControls,
 ): void {
-    const turnPrevious = () => turnPage(current, 'previous')
-    const turnNext = () => turnPage(current, 'next')
+    const turnEdge = (direction: 'previous' | 'next', event: MouseEvent) => {
+        if (event.detail > 0) current.root.focus({ preventScroll: true })
+        turnPage(current, direction)
+    }
+    const turnPrevious = (event: MouseEvent) => turnEdge('previous', event)
+    const turnNext = (event: MouseEvent) => turnEdge('next', event)
     controls.leftButton.addEventListener('click', turnPrevious)
     controls.rightButton.addEventListener('click', turnNext)
     controls.previousChapterButton.addEventListener('click', () => navigateChapter(current, 'previous'))
@@ -359,8 +393,6 @@ function bindReaderEvents(
     controls.exitButton.addEventListener('click', () => {
         settings.wideReaderActive = false
         flushSettings()
-        unmountWideReader()
-        showWideReaderEntry()
     })
 
     const onWheel = (event: WheelEvent) => {
@@ -373,13 +405,29 @@ function bindReaderEvents(
     }
     current.root.addEventListener('wheel', onWheel, { passive: false })
 
+    current.root.addEventListener('pointerdown', event => {
+        if (event.target instanceof Element && !event.target.closest('.fqa-wide-account')) {
+            current.root.querySelector('.fqa-wide-account-menu')?.remove()
+        }
+    })
     const onKeyDown = (event: KeyboardEvent) => {
-        if (current.root.querySelector('.fqa-wide-scrim') || event.defaultPrevented || isEditableTarget(event.target)) return
+        const menu = current.root.querySelector('.fqa-wide-account-menu')
+        if (menu) {
+            if (event.key === 'Escape') {
+                event.preventDefault()
+                menu.remove()
+                current.root.focus({ preventScroll: true })
+            }
+            return
+        }
+        if (current.root.querySelector('.fqa-wide-scrim[open]') || event.defaultPrevented || isEditableTarget(event.target)) return
+        if (event.key === ' ' && (event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey
+            || (event.target instanceof Element && event.target.closest('button, a, [role="button"]')))) return
         if (!shouldHandlePageTurnKey(event.key, false)) return
         event.preventDefault()
         event.stopImmediatePropagation()
         if (!shouldHandlePageTurnKey(event.key, event.repeat)) return
-        if (event.key === 'ArrowRight' || event.key === 'PageDown') {
+        if (event.key === 'ArrowRight' || event.key === 'PageDown' || event.key === ' ') {
             turnPage(current, 'next')
         } else if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
             turnPage(current, 'previous')
@@ -387,7 +435,7 @@ function bindReaderEvents(
     }
     window.addEventListener('keydown', onKeyDown, true)
 
-    const observer = new ResizeObserver(() => measureAndRestore(current, capturePosition(current)))
+    const observer = new ResizeObserver(() => measureAndRestore(current, current.anchor))
     observer.observe(current.frame)
     observer.observe(current.article)
 
@@ -408,11 +456,24 @@ function measureAndRestore(
 ): void {
     if (runtime !== current) return
     const layout = measureLayout(current.frame, current.article)
+    if (layout.columnsPerSpread !== current.layout.columnsPerSpread) {
+        if (layout.columnsPerSpread === 1) {
+            current.snapshot.resumeOffset = current.columnOffset
+            current.columnOffset = 0
+        } else {
+            current.columnOffset = current.snapshot.resumeOffset ?? 0
+        }
+    }
     current.layout = layout
     const previewKey = `${PREVIEW_PREFIX}${current.snapshot.itemId}`
     const previewedPages = Number(sessionStorage.getItem(previewKey) ?? 0)
     const currentTotal = layout.pageMap.filter((page) => page?.itemId === current.snapshot.itemId).length
-    if (previewedPages > 0) {
+    if (current.openAtEnd) {
+        current.columnOffset = calculateInitialColumnOffset(
+            columnHistory.restore(current.snapshot.itemId, layout.columnsPerSpread), currentTotal,
+        )
+        sessionStorage.removeItem(previewKey)
+    } else if (previewedPages > 0) {
         current.columnOffset = calculateInitialColumnOffset(previewedPages, currentTotal)
         sessionStorage.removeItem(previewKey)
         current.layout.totalSpreads = calculateCurrentSpreads(
@@ -421,20 +482,22 @@ function measureAndRestore(
         )
         current.spread = 0
         paintSpread(current)
+        current.anchor = capturePosition(current)
         return
     }
+    current.columnOffset = calculateInitialColumnOffset(current.columnOffset, currentTotal)
     if (current.columnOffset > 0) {
         current.layout.totalSpreads = calculateCurrentSpreads(
             currentTotal - current.columnOffset,
             layout.columnsPerSpread,
         )
     }
-    const saved = position ?? loadPosition(current.snapshot.itemId)
+    const saved = position ?? current.anchor ?? loadPosition(current.snapshot.itemId)
     const target = saved
         ? current.article.querySelector<HTMLElement>(`[data-block-index="${saved.blockIndex}"]`)
         : null
     const targetSpread = target
-        ? Math.floor(Math.max(0, target.offsetLeft) / Math.max(1, layout.spreadStep))
+        ? Math.floor(Math.max(0, target.offsetLeft + 0.5 - current.columnOffset * layout.columnStep) / Math.max(1, layout.spreadStep))
         : current.spread
     current.spread = resolveMeasuredSpread(
         current.spread,
@@ -444,6 +507,7 @@ function measureAndRestore(
         current.openAtEnd,
     )
     paintSpread(current)
+    if (current.openAtEnd || !current.anchor) current.anchor = capturePosition(current)
 }
 
 /** 从多栏容器的实际横向延展计算总页数。 */
@@ -504,7 +568,7 @@ function alignContinuationChapters(frame: HTMLElement, article: HTMLElement): vo
 
 /** 翻到上一页或下一页；到达章节边界时自动切章。 */
 function turnPage(current: WideReaderRuntime, direction: 'previous' | 'next'): void {
-    if (runtime !== current || current.root.dataset.loading || current.root.querySelector('.fqa-wide-scrim')) return
+    if (runtime !== current || current.root.dataset.loading || current.root.querySelector('.fqa-wide-scrim[open]')) return
     // 用户已经主动翻页，后续 ResizeObserver 重排不得再把位置强制拉回章节末尾。
     current.openAtEnd = false
     chapterEndNavigationIntent.clear(current.snapshot.itemId)
@@ -526,6 +590,7 @@ function paintSpread(current: WideReaderRuntime): void {
     const spreadOffset = calculateSpreadOffset(current.spread, current.layout.spreadStep)
     const initialOffset = current.columnOffset * current.layout.columnStep
     current.article.style.transform = `translate3d(${spreadOffset - initialOffset}px, 0, 0)`
+    scheduleBubbles(current)
     const firstColumn = current.columnOffset + current.spread * current.layout.columnsPerSpread
     current.root.style.setProperty('--read-progress', String((current.spread + 1) / current.layout.totalSpreads))
     current.pageLabels.forEach((label, index) => {
@@ -562,6 +627,7 @@ function navigateChapter(current: WideReaderRuntime, direction: 'previous' | 'ne
     const index = chapters.findIndex((chapter) => chapter.item_id === current.snapshot.itemId)
     const target = index >= 0 ? chapters[index + (direction === 'next' ? 1 : -1)] : undefined
     if (!target) return
+    columnHistory.remember(current.snapshot.itemId, current.columnOffset)
     if (direction === 'previous') chapterEndNavigationIntent.begin(target.item_id)
     if (direction === 'next') {
         const firstColumn = current.columnOffset + current.spread * current.layout.columnsPerSpread
@@ -587,6 +653,132 @@ function navigateToChapter(current: WideReaderRuntime, itemId: string): void {
 }
 
 /** 打开带搜索与当前章定位的全高目录抽屉。 */
+function registerParagraphs(article: HTMLElement, start: number, chapter: string, book: string) {
+    let index = 0
+    for (const block of [...article.children].slice(start)) {
+        for (const p of block.matches('p') ? [block] : block.querySelectorAll('p')) {
+            const text = p.textContent?.trim()
+            const raw = p.getAttribute('idx')
+            const id = raw && /^\d+$/.test(raw) ? Number(raw) : index
+            index++
+            if (!text) continue
+            paragraphs.set(p, { book, paragraph: { chapter, index: id, text } })
+        }
+    }
+}
+
+const paragraphs = new WeakMap<Element, ReviewTarget>()
+// Keep the current chapter and nearby chapter counts across reader remounts.
+const counts = new Map<string, Map<string, number>>()
+const buttons = new Map<Element, HTMLButtonElement>()
+let controller = new AbortController()
+let queue = new Map<Element, ReviewTarget>()
+let activeRequests = 0
+const attempted = new WeakSet<Element>()
+
+function stopBubbles() {
+    controller.abort()
+    controller = new AbortController()
+    queue.clear()
+    buttons.clear()
+}
+
+function countCache(chapter: string) {
+    let cache = counts.get(chapter)
+    if (!cache) {
+        cache = new Map()
+        counts.set(chapter, cache)
+        if (counts.size > 6) counts.delete(counts.keys().next().value!)
+    }
+    return cache
+}
+
+function placeBubble(current: WideReaderRuntime, p: Element, target: ReviewTarget, count: number) {
+    const frame = current.frame.getBoundingClientRect()
+    const range = document.createRange()
+    range.selectNodeContents(p)
+    const end = [...range.getClientRects()].filter(rect => rect.width > 0).pop()
+    let button = buttons.get(p)
+    if (!end || end.right <= frame.left || end.right > frame.right + 1) {
+        if (button) button.hidden = true
+        return
+    }
+    if (!button) {
+        button = createButton(String(count), '查看段评（' + count + ' 条）')
+        button.className = 'fqa-para-button'
+        button.onclick = () => openReviews(current, target)
+        current.root.append(button)
+        buttons.set(p, button)
+    }
+    button.hidden = false
+    const x = end.right - frame.left + current.frame.offsetLeft
+    button.style.left = Math.min(x + 4, current.root.clientWidth - 32) + 'px'
+    button.style.top = end.top + end.height / 2 + 'px'
+}
+
+function pumpCounts() {
+    while (activeRequests < 2 && queue.size) {
+        const [p, target] = queue.entries().next().value!
+        queue.delete(p)
+        if (!p.isConnected || attempted.has(p)) continue
+        attempted.add(p)
+        const { signal } = controller
+        const { chapter, index, text } = target.paragraph!
+        activeRequests++
+        void requestReviews(target, 0, signal, 1).then(({ paragraphCount }) => {
+            if (signal.aborted || !runtime || !p.isConnected) return
+            countCache(chapter).set(index + ':' + text, paragraphCount)
+            if (paragraphCount) placeBubble(runtime, p, target, paragraphCount)
+        }).catch(() => {
+            // Failed requests must not create unverified badges or retry on every flip.
+        }).finally(() => {
+            activeRequests--
+            pumpCounts()
+        })
+    }
+}
+
+function scheduleBubbles(current: WideReaderRuntime) {
+    const frame = current.frame.getBoundingClientRect()
+    const visible = new Map<Element, ReviewTarget>()
+    const rest = new Map<Element, ReviewTarget>()
+    for (const [p, button] of buttons) {
+        if (!p.isConnected) {
+            button.remove()
+            buttons.delete(p)
+        }
+    }
+    for (const p of current.article.querySelectorAll('p')) {
+        const target = paragraphs.get(p)
+        if (!target?.paragraph) continue
+        const { chapter, index, text } = target.paragraph
+        const rect = p.getBoundingClientRect()
+        const shown = rect.right > frame.left && rect.left < frame.right
+        const count = countCache(chapter).get(index + ':' + text)
+        if (count) placeBubble(current, p, target, count)
+        if (count !== undefined || attempted.has(p)) continue
+        if (shown) visible.set(p, target)
+        else if (chapter === current.snapshot.itemId) rest.set(p, target)
+    }
+    queue = new Map([...visible, ...rest])
+    pumpCounts()
+}
+
+function openReviews(current: WideReaderRuntime, target: ReviewTarget) {
+    const dialog = createScrim()
+    const panel = createElement('aside', 'fqa-wide-drawer fqa-review-panel')
+    const header = createElement('div', 'fqa-wide-panel-heading')
+    const title = document.createElement('strong')
+    title.textContent = target.paragraph ? '段评' : '书评'
+    const close = createCloseButton('关闭评论')
+    header.append(title, close)
+    const context = createElement('div', 'fqa-review-context')
+    context.textContent = target.paragraph?.text || current.snapshot.book?.title || current.snapshot.title
+    panel.append(header, context)
+    showPanel(current, dialog, panel, close, title)
+    renderReviews(panel, target, dialog)
+}
+
 function openDirectory(current: WideReaderRuntime): void {
     const chapters = current.snapshot.book?.chapter_list ?? []
     const scrim = createScrim()
@@ -816,7 +1008,7 @@ function createRangeField(
 
 /** 在排版参数变化后保持当前语义块并重新测量。 */
 function reflowAfterSettings(current: WideReaderRuntime): void {
-    const position = capturePosition(current)
+    const position = current.anchor ?? capturePosition(current)
     applyReaderVariables(current.root)
     requestAnimationFrame(() => measureAndRestore(current, position))
 }
@@ -847,6 +1039,7 @@ function resolveReaderFont(): string {
 /** 保存当前视口内最靠左的语义内容块。 */
 function savePosition(current: WideReaderRuntime): void {
     const position = capturePosition(current)
+    current.anchor = position
     if (!position) return
     GM_setValue(`${POSITION_PREFIX}${current.snapshot.itemId}`, JSON.stringify(position))
 }
@@ -888,7 +1081,15 @@ function showPanel(current: WideReaderRuntime, dialog: HTMLDialogElement, panel:
     dialog.addEventListener('click', event => {
         if (event.target === dialog) dialog.close()
     })
-    dialog.addEventListener('close', () => dialog.remove(), { once: true })
+    dialog.addEventListener('cancel', event => {
+        event.preventDefault()
+        dialog.close()
+        current.root.focus({ preventScroll: true })
+    })
+    dialog.addEventListener('close', () => {
+        dialog.remove()
+        if (runtime === current) current.root.focus({ preventScroll: true })
+    }, { once: true })
     dialog.showModal()
 }
 
@@ -935,7 +1136,12 @@ function createAccountButton(): HTMLButtonElement {
 
 /** 打开分页模式专用账户菜单，保留书架、会员、退出和助手设置入口。 */
 async function openAccountMenu(current: WideReaderRuntime, anchor: HTMLElement): Promise<void> {
-    current.root.querySelector('.fqa-wide-account-menu')?.remove()
+    const existing = current.root.querySelector('.fqa-wide-account-menu')
+    if (existing) {
+        existing.remove()
+        current.root.focus({ preventScroll: true })
+        return
+    }
     const menu = createElement('div', 'fqa-wide-account-menu')
     menu.setAttribute('role', 'menu')
     let summary: HTMLElement | null = null
@@ -1043,7 +1249,6 @@ function showWideReaderEntry(): void {
     button.addEventListener('click', () => {
         settings.wideReaderActive = true
         flushSettings()
-        if (lastSnapshot && !lastSnapshot.comic) mountWideReader(lastSnapshot)
     })
     document.body.append(button)
 }

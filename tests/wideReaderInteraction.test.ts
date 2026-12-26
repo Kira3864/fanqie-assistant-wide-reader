@@ -36,6 +36,8 @@ describe('分页滚轮路由', () => {
         expect(shouldHandlePageTurnKey('ArrowLeft', false)).toBe(true)
         expect(shouldHandlePageTurnKey('ArrowLeft', true)).toBe(false)
         expect(shouldHandlePageTurnKey('PageUp', true)).toBe(false)
+        expect(shouldHandlePageTurnKey(' ', false)).toBe(true)
+        expect(shouldHandlePageTurnKey(' ', true)).toBe(false)
         expect(shouldHandlePageTurnKey('A', false)).toBe(false)
     })
 })

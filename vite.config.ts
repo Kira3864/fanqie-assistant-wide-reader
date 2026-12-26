@@ -38,6 +38,8 @@ export default defineConfig({
         connect: [
             'fanqienovel.com', // 主站
             'jxbhmy.com', // 红烛小说 API
+            'api5-normal-sinfonlineb.fqnovel.com',
+            'api3-normal-sinfonlineb.fqnovel.com',
             'snssdk.com', // 字节通用 API(含番茄小说)
             'byteimg.com', // 图床
             'fqnovelpic.com', // 图床

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+    ChapterColumnHistory,
     buildColumnPageMap,
     calculateChapterBreakFill,
     calculateInitialColumnOffset,
@@ -74,4 +75,22 @@ describe('逐栏页码', () => {
         expect(calculateInitialColumnOffset(previewed, 7)).toBe(1)
         expect(calculateInitialColumnOffset(0, 7)).toBe(0)
     })
+})
+
+it('restores the exact mixed spread after advancing and returning', () => {
+    const history = new ChapterColumnHistory()
+    const pages = buildColumnPageMap(24, [
+        { itemId: '361', title: 'A', startColumn: 0 },
+        { itemId: '362', title: 'B', startColumn: 12 },
+    ])
+    history.remember('361', 1)
+    history.remember('362', countVisibleChapterPages(11, 2, pages, '362'))
+    const offset = history.restore('361', 2)
+    const last = offset + 2 * (calculateCurrentSpreads(12 - offset, 2) - 1)
+    expect(pages.slice(last, last + 2).map(p => [p.itemId, p.page])).toEqual([['361', 12], ['362', 1]])
+    expect(history.restore('361', 1)).toBe(0)
+    history.remember('361', 0)
+    expect(history.restore('361', 2)).toBe(0)
+    history.clear()
+    expect(history.restore('362', 2)).toBe(0)
 })

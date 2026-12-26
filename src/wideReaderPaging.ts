@@ -109,3 +109,21 @@ export function countVisibleChapterPages(
 export function calculateInitialColumnOffset(previewedPages: number, totalPages: number): number {
     return Math.max(0, Math.min(Math.max(0, totalPages - 1), Math.floor(previewedPages)))
 }
+
+/** Remember the first physical column of each chapter across reader remounts. */
+export class ChapterColumnHistory {
+    private shifted = new Set<string>()
+
+    remember(itemId: string, offset: number): void {
+        if (offset === 1) this.shifted.add(itemId)
+        else this.shifted.delete(itemId)
+    }
+
+    restore(itemId: string, columns: number): number {
+        return columns === 2 && this.shifted.has(itemId) ? 1 : 0
+    }
+
+    clear(): void {
+        this.shifted.clear()
+    }
+}
