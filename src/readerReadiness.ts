@@ -17,3 +17,9 @@ export async function waitForReaderContent(active: () => boolean, requireText = 
     }
     return null
 }
+
+/** Flag obvious excerpts without assuming punctuation is counted identically. */
+export function isChapterExcerpt(text: string, declared: unknown): boolean {
+    const count = Number(declared)
+    return Number.isFinite(count) && count > 0 && text.replace(/\s/g, '').length < count * 0.8
+}

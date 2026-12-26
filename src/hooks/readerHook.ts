@@ -1,6 +1,10 @@
-import { waitForReaderContent, withDeadline } from '../readerReadiness'
+import { ChapterCache } from '../chapterCache'
+import { decryptText } from '../fontDecrypt'
+import { createReaderChapterUrl } from '../wideReaderNavigation'
+import { fetch } from '../config'
+import { isChapterExcerpt, waitForReaderContent, withDeadline } from '../readerReadiness'
 import { type HookConfig } from '../config'
-import { getChapter, retainChapterCache } from '../api/content'
+import { getCachedChapter, getChapter, getChapterInfo, retainChapterCache } from '../api/content'
 import { getBookInfoAndCatalog } from '../api/book'
 import { getCatalog } from '../api/catalog'
 import { applyBookCss } from '../api/bookcss'
@@ -24,6 +28,67 @@ import {
 let currentBook: Book | null = null
 
 const initialPath = window.location.pathname
+let webBookId = ''
+const webCache = new ChapterCache<{
+    content: string
+    novel_data: { title: string, book_id: string }
+    excerpt: boolean
+}>()
+
+async function loadWebChapter(itemId: string, bookId: string) {
+    return webCache.get(itemId, async () => {
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), 8000)
+        try {
+            const response = await fetch.call(unsafeWindow, createReaderChapterUrl(itemId), {
+                credentials: 'same-origin', signal: controller.signal,
+            })
+            if (!response.ok || new URL(response.url).pathname !== '/reader/' + itemId) {
+                throw new Error('Chapter unavailable')
+            }
+            const doc = new DOMParser().parseFromString(await response.text(), 'text/html')
+            const title = doc.querySelector('.muye-reader-title')?.textContent?.trim()
+            const body = doc.querySelector('.muye-reader-content')
+            if (!title || !body?.querySelector('p') || !body.textContent?.trim()) {
+                throw new Error('Missing web chapter')
+            }
+            const count = doc.querySelector('.muye-reader-subtitle')?.textContent?.match(/\d+/)?.[0]
+            let source = body
+            if (isChapterExcerpt(body.textContent, count)) {
+                try {
+                    const result: any = await withDeadline(getChapterInfo(itemId), 3000)
+                    const data = result?.data?.chapterData
+                    if (String(data?.itemId) === itemId && typeof data.content === 'string') {
+                        const full = new DOMParser().parseFromString(data.content, 'text/html').body
+                        if (full.querySelector('p') && full.textContent.length > body.textContent.length) source = full
+                    }
+                } catch { /* Keep the visible web excerpt. */ }
+            }
+            // Only import paragraph text from the separate document.
+            const article = document.createElement('article')
+            for (const paragraph of source.querySelectorAll('p')) {
+                const p = document.createElement('p')
+                p.textContent = decryptText(paragraph.textContent || '')
+                article.append(p)
+            }
+            return {
+                content: article.outerHTML, novel_data: { title, book_id: bookId },
+                excerpt: isChapterExcerpt(article.textContent, count),
+            }
+        } finally {
+            clearTimeout(timer)
+        }
+    })
+}
+
+async function loadChapter(itemId: string) {
+    if (webBookId) {
+        const enhanced = getCachedChapter(itemId)
+        if (enhanced?.content && enhanced.content !== 'Invalid') return enhanced
+        return loadWebChapter(itemId, webBookId)
+    }
+    return withDeadline(getChapter(itemId), 12000)
+}
 let latestItemId: string | null = null
 
 /** 脚本接管的正文容器 id。文字章与漫画章共用同一个，切章时复用 */
@@ -88,17 +153,25 @@ function createTextChapterSource(chapter: any, chapterTitle: string): HTMLElemen
 }
 
 /** 预取目录中的下一章；没有下一章时改为挂载独立终章尾页。 */
-async function preloadWideReaderContinuation(itemId: string, book: Book): Promise<void> {
+async function preloadWideReaderContinuation(itemId: string, book: Book, excerpt: boolean): Promise<void> {
     const chapters = book.chapter_list ?? []
-    retainChapterCache(itemId, chapters.map((chapter) => chapter.item_id))
+    const ids = chapters.map((chapter) => chapter.item_id)
+    retainChapterCache(itemId, ids)
+    webCache.retainWindow(itemId, ids)
     const currentIndex = chapters.findIndex((chapter) => chapter.item_id === itemId)
+    if (currentIndex < 0) return
     const next = currentIndex >= 0 ? chapters[currentIndex + 1] : undefined
     if (!next) {
-        syncWideReaderContinuation(itemId, null)
+        if (!excerpt) syncWideReaderContinuation(itemId, null)
         return
     }
     try {
-        const chapter = await getChapter(next.item_id)
+        const chapter = await loadChapter(next.item_id)
+        if (chapter.excerpt && webBookId) {
+            // A transient failure should not force every subsequent chapter into preview mode.
+            void getChapter(next.item_id).catch(() => {})
+        }
+        if (excerpt || chapter.excerpt) return
         const source = createTextChapterSource(chapter, next.title)
         if (!source) return
         syncWideReaderContinuation(itemId, { itemId: next.item_id, title: next.title, source })
@@ -109,7 +182,7 @@ async function preloadWideReaderContinuation(itemId: string, book: Book): Promis
 }
 
 async function insertContent() {
-    const itemId = window.location.pathname.split('/').pop()?.substring(0, 19) || ''
+    const itemId = window.location.pathname.match(/^\/reader\/(\d+)/)?.[1] || ''
     if (!itemId) {
         console.warn('No item_id found in URL')
         return
@@ -119,31 +192,50 @@ async function insertContent() {
     beginWideReaderTransition()
     let chapter
     try {
-        chapter = await withDeadline(getChapter(itemId), 12000)
+        chapter = await loadChapter(itemId)
         if (!chapter?.content || chapter.content === 'Invalid') throw new Error('Missing chapter content')
     } catch (error) {
         if (latestItemId !== itemId) return
         console.warn('[fqa] Falling back to visible chapter', error)
         const data = (unsafeWindow as any).__INITIAL_STATE__?.reader?.chapterData
-        if (data?.itemId && String(data.itemId) !== itemId) {
-            // History navigation may still show the previous native chapter.
-            if (window.location.pathname !== initialPath) window.location.replace(window.location.href)
-            else failWideReaderTransition()
-            return
-        }
-        const native = await waitForReaderContent(() => latestItemId === itemId, true)
-        if (latestItemId !== itemId) return
-        if (!native) {
-            failWideReaderTransition()
-            return
-        }
-        chapter = {
-            content: native.innerHTML,
-            novel_data: {
-                title: data?.title || document.querySelector('.muye-reader-title')?.textContent,
-                book_id: data?.bookId,
-            },
-            fromWeb: true,
+        const bookId = currentBook?.book_id || data?.bookId
+        if (webBookId || (data?.itemId ? String(data.itemId) !== itemId : window.location.pathname !== initialPath)) {
+            try {
+                if (!bookId || webBookId) throw error
+                chapter = await loadWebChapter(itemId, bookId)
+                if (latestItemId !== itemId) return
+                webBookId = bookId
+            } catch {
+                if (latestItemId === itemId) failWideReaderTransition()
+                return
+            }
+        } else {
+            const native = await waitForReaderContent(() => latestItemId === itemId, true)
+            if (latestItemId !== itemId) return
+            if (!native) {
+                failWideReaderTransition()
+                return
+            }
+            const count = data?.chapterWordNumber || document.querySelector('.muye-reader-subtitle')?.textContent?.match(/\d+/)?.[0]
+            if (isChapterExcerpt(native.textContent || '', count)) {
+                for (let i = 0; i < 8 && isChapterExcerpt(native.textContent || '', count); i++) {
+                    await new Promise(resolve => setTimeout(resolve, 100))
+                    if (latestItemId !== itemId) return
+                }
+            }
+            chapter = {
+                excerpt: isChapterExcerpt(native.textContent || '', count),
+                content: native.innerHTML,
+                novel_data: {
+                    title: data?.title || document.querySelector('.muye-reader-title')?.textContent,
+                    book_id: data?.bookId,
+                },
+            }
+            if (data?.bookId) {
+                webBookId = data.bookId
+                const firstChapter = chapter
+                await webCache.get(itemId, async () => firstChapter)
+            }
         }
     }
 
@@ -151,7 +243,7 @@ async function insertContent() {
         console.debug('Stale chapter response discarded:', itemId)
         return
     }
-    console.log('Chapter:', chapter)
+
 
     const pageState: any = (unsafeWindow as typeof unsafeWindow & {
         __INITIAL_STATE__?: { reader?: { chapterData?: {
@@ -431,16 +523,21 @@ async function insertContent() {
     if (latestItemId !== itemId) return
     const enhancedContent = textSource ?? document.getElementById(SCRIPT_CONTAINER_ID)
     if (enhancedContent) {
+        if (chapter.excerpt) {
+            const note = document.createElement('aside')
+            note.className = 'fqa-wide-excerpt'
+            note.textContent = '网页仅返回部分正文，继续翻页将进入下一章。'
+            enhancedContent.querySelector('article')?.append(note)
+        }
         syncWideReader({
             itemId,
             title: chapterTitle || '当前章节',
             book: currentBook,
             source: enhancedContent,
-            fromWeb: chapter.fromWeb,
             comic: typeof chapter.content !== 'string',
         })
-        if (!chapter.fromWeb && currentBook && typeof chapter.content === 'string') {
-            void preloadWideReaderContinuation(itemId, currentBook)
+        if (currentBook && typeof chapter.content === 'string') {
+            void preloadWideReaderContinuation(itemId, currentBook, !!chapter.excerpt)
         }
 
         // 只在当前章节正文真正挂载后同步；下一章预取不会走到这里，避免提前推进手机端进度。
@@ -471,6 +568,8 @@ async function onUrlChange(_previous?: string): Promise<void> {
 /** 在导航离开阅读页时卸载固定分页界面，确保书架页面可正常显示。 */
 async function onReaderRouteChange(_previous?: string): Promise<void> {
     if (!readerFilter(window.location.pathname, new URLSearchParams(window.location.search), window.location.hash)) {
+        webBookId = ''
+        currentBook = null
         latestItemId = null
         leaveWideReaderPage()
     }

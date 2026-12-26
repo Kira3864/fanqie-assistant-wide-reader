@@ -9,6 +9,10 @@ import { ChapterCache } from '../chapterCache'
 /** 当前标签页中的章节正文缓存。 */
 const chapterCache = new ChapterCache<any>()
 
+export function getCachedChapter(itemId: string) {
+    return chapterCache.peek(itemId)
+}
+
 async function refreshKeyinfo(): Promise<void> {
     const b = await encryptKeyinfoBody(config.currentConfig)
     const res = await appPost('/crypt/registerkey', b)

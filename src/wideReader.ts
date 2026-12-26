@@ -1,6 +1,6 @@
 import { watch } from 'vue'
 import type { Book, ChapterItem } from './types'
-import { flushSettings, settings } from './settings'
+import { DEFAULT_SETTINGS, flushSettings, settings } from './settings'
 import wideReaderCss from './assets/wideReader.css?raw'
 import { bindFootnoteInteraction } from './utils/footnote'
 import {
@@ -34,7 +34,6 @@ export interface WideReaderSnapshot {
     title: string
     book: Book | null
     source: HTMLElement
-    fromWeb?: boolean
     comic: boolean
 }
 
@@ -140,8 +139,6 @@ export function beginWideReaderTransition(): void {
     if (!runtime) return
     runtime.root.dataset.loading = 'true'
     runtime.root.setAttribute('aria-busy', 'true')
-    runtime.pageLabels[0].textContent = '正在加载章节…'
-    runtime.pageLabels[1].textContent = ''
 }
 
 /** 在章节获取失败时解除加载状态，并在当前分页层提示错误。 */
@@ -198,7 +195,7 @@ function mountWideReader(snapshot: WideReaderSnapshot): void {
     const accountContainer = createElement('div', 'fqa-wide-account')
     accountContainer.append(accountButton)
     const title = createElement('span', 'fqa-wide-title')
-    title.textContent = snapshot.title
+    title.textContent = snapshot.book?.title || snapshot.title
     const exitButton = createButton('退出分页', '退出沉浸式分页阅读')
     exitButton.classList.add('fqa-wide-exit')
     topControls.append(directoryButton, settingsButton, title, accountContainer, exitButton)
@@ -377,7 +374,7 @@ function bindReaderEvents(
     current.root.addEventListener('wheel', onWheel, { passive: false })
 
     const onKeyDown = (event: KeyboardEvent) => {
-        if (event.defaultPrevented || isEditableTarget(event.target)) return
+        if (current.root.querySelector('.fqa-wide-scrim') || event.defaultPrevented || isEditableTarget(event.target)) return
         if (!shouldHandlePageTurnKey(event.key, false)) return
         event.preventDefault()
         event.stopImmediatePropagation()
@@ -451,7 +448,7 @@ function measureAndRestore(
 
 /** 从多栏容器的实际横向延展计算总页数。 */
 function measureLayout(frame: HTMLElement, article: HTMLElement): WideReaderLayout {
-    const columnsPerSpread: 1 | 2 = frame.clientWidth >= 920 ? 2 : 1
+    const columnsPerSpread: 1 | 2 = window.matchMedia('(min-width: 920px)').matches ? 2 : 1
     alignContinuationChapters(frame, article)
     const computed = getComputedStyle(article)
     const gap = Number.parseFloat(computed.columnGap) || 0
@@ -461,7 +458,10 @@ function measureLayout(frame: HTMLElement, article: HTMLElement): WideReaderLayo
     const last = article.lastElementChild as HTMLElement | null
     let extent = Math.max(frame.scrollWidth, article.scrollWidth, frame.clientWidth)
     if (last) extent = Math.max(extent, last.offsetLeft + Math.max(1, last.offsetWidth))
-    const totalColumns = Math.max(1, Math.round((extent + gap * 0.25) / columnStep))
+    // The frame itself is always two columns wide, even for one short page.
+    const onePage = last && extent <= frame.clientWidth && last.offsetLeft < columnStep
+        && last.getClientRects().length === 1
+    const totalColumns = onePage ? 1 : Math.max(1, Math.round((extent + gap * 0.25) / columnStep))
     const chapterStarts = [...article.querySelectorAll<HTMLElement>('[data-chapter-id]')].map((heading) => ({
         itemId: heading.dataset.chapterId ?? '',
         title: heading.dataset.chapterTitle ?? '当前章节',
@@ -504,7 +504,7 @@ function alignContinuationChapters(frame: HTMLElement, article: HTMLElement): vo
 
 /** 翻到上一页或下一页；到达章节边界时自动切章。 */
 function turnPage(current: WideReaderRuntime, direction: 'previous' | 'next'): void {
-    if (runtime !== current || current.root.querySelector('.fqa-wide-scrim')) return
+    if (runtime !== current || current.root.dataset.loading || current.root.querySelector('.fqa-wide-scrim')) return
     // 用户已经主动翻页，后续 ResizeObserver 重排不得再把位置强制拉回章节末尾。
     current.openAtEnd = false
     chapterEndNavigationIntent.clear(current.snapshot.itemId)
@@ -527,6 +527,7 @@ function paintSpread(current: WideReaderRuntime): void {
     const initialOffset = current.columnOffset * current.layout.columnStep
     current.article.style.transform = `translate3d(${spreadOffset - initialOffset}px, 0, 0)`
     const firstColumn = current.columnOffset + current.spread * current.layout.columnsPerSpread
+    current.root.style.setProperty('--read-progress', String((current.spread + 1) / current.layout.totalSpreads))
     current.pageLabels.forEach((label, index) => {
         if (index >= current.layout.columnsPerSpread) {
             label.textContent = ''
@@ -555,6 +556,7 @@ function animatePage(current: WideReaderRuntime, direction: 'previous' | 'next')
 
 /** 使用原助手取得的完整目录定位并打开相邻章节。 */
 function navigateChapter(current: WideReaderRuntime, direction: 'previous' | 'next'): void {
+    if (current.root.dataset.loading) return
     chapterEndNavigationIntent.clear(current.snapshot.itemId)
     const chapters = current.snapshot.book?.chapter_list ?? []
     const index = chapters.findIndex((chapter) => chapter.item_id === current.snapshot.itemId)
@@ -581,10 +583,6 @@ function navigateToChapter(current: WideReaderRuntime, itemId: string): void {
     if (runtime !== current || itemId === current.snapshot.itemId) return
     chapterEndNavigationIntent.clear(current.snapshot.itemId)
     beginWideReaderTransition()
-    if (current.snapshot.fromWeb) {
-        window.location.replace(createReaderChapterUrl(itemId))
-        return
-    }
     replaceReaderChapter(unsafeWindow.history, itemId)
 }
 
@@ -595,29 +593,59 @@ function openDirectory(current: WideReaderRuntime): void {
     const drawer = createElement('aside', 'fqa-wide-drawer')
     const heading = createElement('div', 'fqa-wide-panel-heading')
     const headingText = document.createElement('strong')
-    headingText.textContent = `目录 · ${chapters.length} 章`
+    headingText.textContent = '章节目录'
+    const book = createElement('div', 'fqa-wide-book-name')
+    book.textContent = current.snapshot.book?.title || current.snapshot.title
+    book.title = book.textContent
     const closeButton = createCloseButton('关闭目录')
     heading.append(headingText, closeButton)
     const search = document.createElement('input')
     search.className = 'fqa-wide-search'
-    search.placeholder = '搜索章节'
+    search.type = 'search'
+    search.autofocus = true
+    search.placeholder = '输入章号或标题搜索'
     search.setAttribute('aria-label', '搜索章节')
     const nav = createElement('nav', 'fqa-wide-directory-list')
-    drawer.append(heading, search, nav)
-    scrim.append(drawer)
-    current.root.append(scrim)
-
-    const render = () => renderDirectory(current, nav, chapters, current.snapshot.itemId, search.value)
-    closeButton.addEventListener('click', () => scrim.remove())
-    scrim.addEventListener('mousedown', (event) => {
-        if (event.target === scrim) scrim.remove()
+    const tools = createElement('div', 'fqa-wide-directory-tools')
+    const count = document.createElement('span')
+    count.setAttribute('aria-live', 'polite')
+    const locate = createButton('定位当前章', '定位当前章')
+    const sort = createButton('倒序', '切换章节顺序')
+    tools.append(count, locate, sort)
+    drawer.append(heading, book, search, tools, nav)
+    showPanel(current, scrim, drawer, closeButton, headingText)
+    let reversed = false
+    const render = () => {
+        const list = reversed ? [...chapters].reverse() : chapters
+        const matches = renderDirectory(current, nav, list, current.snapshot.itemId, search.value)
+        count.textContent = search.value.trim() ? `找到 ${matches} 章` : `共 ${chapters.length} 章`
+        nav.scrollTop = 0
+    }
+    const center = () => nav.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView({ block: 'center' })
+    locate.disabled = !chapters.some(c => c.item_id === current.snapshot.itemId)
+    locate.addEventListener('click', () => {
+        if (search.value) {
+            search.value = ''
+            render()
+        }
+        center()
+    })
+    sort.addEventListener('click', () => {
+        reversed = !reversed
+        sort.textContent = reversed ? '正序' : '倒序'
+        render()
     })
     search.addEventListener('input', render)
-    render()
-    requestAnimationFrame(() => {
-        search.focus()
-        nav.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView({ block: 'center' })
+    search.addEventListener('keydown', event => {
+        if (event.isComposing) return
+        if (event.key === 'Enter') nav.querySelector('a')?.click()
+        if (event.key === 'ArrowDown') {
+            event.preventDefault()
+            nav.querySelector('a')?.focus()
+        }
     })
+    render()
+    requestAnimationFrame(center)
 }
 
 /** 根据查询词渲染目录链接。 */
@@ -627,31 +655,34 @@ function renderDirectory(
     chapters: ChapterItem[],
     currentItemId: string,
     query: string,
-): void {
+): number {
     nav.replaceChildren()
-    const keyword = query.trim().toLocaleLowerCase()
+    const keyword = query.trim().normalize('NFKC').toLocaleLowerCase()
     const visible = keyword
-        ? chapters.filter((chapter) => chapter.title.toLocaleLowerCase().includes(keyword))
+        ? chapters.filter((chapter) => chapter.title.normalize('NFKC').toLocaleLowerCase().includes(keyword))
         : chapters
     if (visible.length === 0) {
         const empty = document.createElement('p')
         empty.textContent = chapters.length === 0 ? '目录尚未加载' : '没有匹配章节'
         nav.append(empty)
-        return
+        return 0
     }
     const fragment = document.createDocumentFragment()
     visible.forEach((chapter) => {
         const link = document.createElement('a')
         link.href = createReaderChapterUrl(chapter.item_id)
         link.textContent = chapter.title
+        link.title = chapter.title
         if (chapter.item_id === currentItemId) link.setAttribute('aria-current', 'page')
         link.addEventListener('click', (event) => {
             event.preventDefault()
+            nav.closest('dialog')?.close()
             navigateToChapter(current, chapter.item_id)
         })
         fragment.append(link)
     })
     nav.append(fragment)
+    return visible.length
 }
 
 /** 打开分页阅读专用的主题与排版设置面板。 */
@@ -663,7 +694,9 @@ function openReaderSettings(current: WideReaderRuntime): void {
     headingText.textContent = '显示设置'
     const closeButton = createCloseButton('关闭显示设置')
     heading.append(headingText, closeButton)
-    panel.append(heading)
+    const themeLabel = createElement('div', 'fqa-wide-section-label')
+    themeLabel.textContent = '阅读主题'
+    panel.append(heading, themeLabel)
 
     const themes = createElement('div', 'fqa-wide-themes')
     const themeOptions: Array<{ value: WideReaderTheme; label: string }> = [
@@ -691,6 +724,7 @@ function openReaderSettings(current: WideReaderRuntime): void {
     fontLabel.textContent = '正文字体'
     const fontSelect = document.createElement('select')
     fontSelect.className = 'fqa-wide-select'
+    fontSelect.setAttribute('aria-label', '正文字体')
     const fontOptions: Array<{ value: WideReaderFont; label: string }> = [
         { value: 'system', label: '跟随助手设置' },
         { value: 'yahei', label: '微软雅黑' },
@@ -710,34 +744,43 @@ function openReaderSettings(current: WideReaderRuntime): void {
     fontSelect.addEventListener('change', () => {
         settings.wideReaderFont = fontSelect.value as WideReaderFont
         flushSettings()
-        reflowAfterSettings(current)
     })
     fonts.append(fontLabel, fontSelect)
-    panel.append(themes, fonts)
+    const preview = createElement('div', 'fqa-wide-preview')
+    preview.textContent = '风吹过树梢，月光落在书页上。'
+    panel.append(themes, preview, fonts)
     panel.append(
         createRangeField('字号', 16, 24, 1, () => settings.wideReaderFontSize, (value) => {
             settings.wideReaderFontSize = value
-            reflowAfterSettings(current)
         }),
         createRangeField('行高', 1.4, 2.6, 0.05, () => settings.wideReaderLineHeight, (value) => {
             settings.wideReaderLineHeight = value
-            reflowAfterSettings(current)
         }),
         createRangeField('栏间距', 32, 112, 4, () => settings.wideReaderColumnGap, (value) => {
             settings.wideReaderColumnGap = value
-            reflowAfterSettings(current)
         }),
         createRangeField('页边距', 32, 120, 4, () => settings.wideReaderPageMargin, (value) => {
             settings.wideReaderPageMargin = value
-            reflowAfterSettings(current)
         }),
     )
-    scrim.append(panel)
-    current.root.append(scrim)
-    closeButton.addEventListener('click', () => scrim.remove())
-    scrim.addEventListener('mousedown', (event) => {
-        if (event.target === scrim) scrim.remove()
+    const actions = createElement('div', 'fqa-wide-panel-actions')
+    const reset = createButton('恢复默认排版', '恢复默认字体、字号、行高和间距')
+    reset.addEventListener('click', () => {
+        settings.wideReaderFont = DEFAULT_SETTINGS.wideReaderFont
+        fontSelect.value = settings.wideReaderFont
+        const defaults = [DEFAULT_SETTINGS.wideReaderFontSize, DEFAULT_SETTINGS.wideReaderLineHeight,
+            DEFAULT_SETTINGS.wideReaderColumnGap, DEFAULT_SETTINGS.wideReaderPageMargin]
+        panel.querySelectorAll<HTMLInputElement>('input[type="range"]').forEach((input, i) => {
+            input.value = String(defaults[i])
+            input.dispatchEvent(new Event('input'))
+        })
     })
+    const done = createButton('完成', '完成显示设置')
+    done.addEventListener('click', () => scrim.close())
+    actions.append(reset, done)
+    panel.append(actions)
+    showPanel(current, scrim, panel, closeButton, headingText)
+    scrim.addEventListener('close', flushSettings, { once: true })
 }
 
 /** 创建一个带数值显示的范围设置项。 */
@@ -759,10 +802,12 @@ function createRangeField(
     input.step = String(step)
     input.value = String(readValue())
     const output = document.createElement('output')
-    output.textContent = input.value
+    input.setAttribute('aria-label', label)
+    const format = () => step < 1 ? Number(input.value).toFixed(2) : input.value + ' px'
+    output.textContent = format()
     input.addEventListener('input', () => {
         const value = Number(input.value)
-        output.textContent = Number.isInteger(value) ? String(value) : value.toFixed(2)
+        output.textContent = format()
         writeValue(value)
     })
     field.append(text, input, output)
@@ -830,8 +875,21 @@ function loadPosition(itemId: string): SavedPosition | null {
 }
 
 /** 创建用于目录和设置面板的遮罩层。 */
-function createScrim(): HTMLElement {
-    return createElement('div', 'fqa-wide-scrim')
+function createScrim(): HTMLDialogElement {
+    return createElement('dialog', 'fqa-wide-scrim')
+}
+
+function showPanel(current: WideReaderRuntime, dialog: HTMLDialogElement, panel: HTMLElement,
+    close: HTMLButtonElement, title: HTMLElement): void {
+    dialog.setAttribute('aria-label', title.textContent || '')
+    dialog.append(panel)
+    current.root.append(dialog)
+    close.addEventListener('click', () => dialog.close())
+    dialog.addEventListener('click', event => {
+        if (event.target === dialog) dialog.close()
+    })
+    dialog.addEventListener('close', () => dialog.remove(), { once: true })
+    dialog.showModal()
 }
 
 /** 创建带类名的普通 HTML 元素。 */

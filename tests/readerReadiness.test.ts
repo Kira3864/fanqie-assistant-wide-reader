@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { waitForReaderContent, withDeadline } from '../src/readerReadiness'
+import { isChapterExcerpt, waitForReaderContent, withDeadline } from '../src/readerReadiness'
 
 afterEach(() => {
     vi.useRealTimers()
@@ -26,4 +26,10 @@ it('limits a stalled request and clears the timer', async () => {
     await vi.advanceTimersByTimeAsync(500)
     await result
     expect(vi.getTimerCount()).toBe(0)
+})
+
+it('does not treat the short server-rendered preview as a full chapter', () => {
+    expect(isChapterExcerpt('x'.repeat(155), '2284')).toBe(true)
+    expect(isChapterExcerpt('x'.repeat(2200), 2284)).toBe(false)
+    expect(isChapterExcerpt('short', undefined)).toBe(false)
 })

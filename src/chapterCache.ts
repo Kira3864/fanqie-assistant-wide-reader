@@ -6,6 +6,10 @@ export class ChapterCache<T> {
     private readonly values = new Map<string, T>()
     private readonly pending = new Map<string, Promise<T>>()
 
+    peek(itemId: string): T | undefined {
+        return this.values.get(itemId)
+    }
+
     /** 获取缓存；未命中时合并并发请求，并仅缓存成功结果。 */
     async get(itemId: string, loader: () => Promise<T>): Promise<T> {
         const cached = this.values.get(itemId)
