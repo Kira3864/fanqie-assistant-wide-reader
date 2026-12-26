@@ -786,3 +786,14 @@
     padding: 6px 0;
     text-align: left;
 }
+
+/* Keep review text selectable even when the host page disables selection. */
+#fqa-wide-reader-root .fqa-review-panel :is(.fqa-review-context, .fqa-review-list, section, strong, p, span, .fqa-review-replies, .fqa-review-replies > div) {
+    -webkit-user-select: text !important;
+    user-select: text !important;
+    cursor: text;
+}
+#fqa-wide-reader-root .fqa-review-panel button {
+    user-select: none;
+    cursor: pointer;
+}
